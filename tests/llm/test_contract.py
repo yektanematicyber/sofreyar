@@ -51,10 +51,64 @@ def test_fake_llm_service_returns_three_recipes():
             assert isinstance(ing.in_pantry, bool)
 
 
+def test_fake_llm_service_respects_meal_types_and_detailed_steps():
+    service = FakeLLMService()
+
+    # Breakfast with only eggs must NOT return rice/lunch dishes and every recipe must use eggs
+    breakfast_recipes = asyncio.run(
+        service.generate_recipes(
+            pantry_items=[PantryItemInput(name="تخم‌مرغ", quantity=4.0, unit="piece")],
+            meal_type="breakfast",
+            servings=2,
+        )
+    )
+    assert 1 <= len(breakfast_recipes) <= 3
+    for r in breakfast_recipes:
+        assert len(r.steps) >= 5
+        assert len(r.uses) >= 1
+        assert "تخم‌مرغ" in r.uses
+        assert "پلو" not in r.title
+        assert "چلو" not in r.title
+        assert "زرشک" not in r.title
+
+    # Snack with cucumber & yogurt
+    snack_recipes = asyncio.run(
+        service.generate_recipes(
+            pantry_items=[
+                PantryItemInput(name="ماست کم‌چرب", quantity=400.0, unit="g"),
+                PantryItemInput(name="خیار بوته‌ای", quantity=2.0, unit="piece"),
+            ],
+            meal_type="snack",
+            servings=2,
+        )
+    )
+    assert 1 <= len(snack_recipes) <= 3
+    for r in snack_recipes:
+        assert len(r.steps) >= 5
+        assert len(r.uses) >= 1
+
+
+def test_fake_llm_service_single_ingredient_no_artificial_fillers():
+    service = FakeLLMService()
+    # "لوبیا" in dinner only has 1 real catalog dish ("خوراک لوبیا و قارچ گرم"), should return 1 without fake fillers
+    recipes = asyncio.run(
+        service.generate_recipes(
+            pantry_items=[PantryItemInput(name="لوبیا چیتی", quantity=250.0, unit="g")],
+            meal_type="dinner",
+            servings=2,
+        )
+    )
+    assert len(recipes) == 1
+    assert recipes[0].uses == ["لوبیا چیتی"]
+    assert len(recipes[0].steps) >= 5
+
+
 def test_factory_returns_fake_by_default(monkeypatch):
+    from app.llm.config import LLMConfig
     from app.llm.factory import reset_llm_service
     reset_llm_service()
     monkeypatch.delenv("LLM_MODE", raising=False)
+    monkeypatch.setattr("app.llm.factory.get_llm_config", lambda: LLMConfig(_env_file=None))
     service = get_llm_service()
     assert isinstance(service, FakeLLMService)
 

@@ -565,3 +565,146 @@ def test_recipe_get_database_error_mapped_to_500(client, db_session):
         assert "پایگاه داده" in data["detail"]
     finally:
         client.app.dependency_overrides.pop(get_db, None)
+
+
+# ==============================================================================
+# 7. Shared Validation, Cache Integrity & Cross-Mode Parity Tests
+# ==============================================================================
+
+def test_recipe_cache_rules_version_change_invalidates_cache(db_session):
+    from app.services.recipe_cache import compute_recipe_cache_hash
+
+    ing = seed_ingredient(db_session, name="ماست")
+    item = PantryItem(id=1, user_id=1, ingredient_id=ing.id, quantity=300.0, unit="g")
+    item.ingredient = ing
+
+    hash_r1 = compute_recipe_cache_hash(
+        user_id=1, meal_type="snack", servings=2, pantry_items=[item],
+        model_name="google/gemma-4-26b-a4b-it:free", prompt_version="v2", rules_version="r1",
+    )
+    hash_r2 = compute_recipe_cache_hash(
+        user_id=1, meal_type="snack", servings=2, pantry_items=[item],
+        model_name="google/gemma-4-26b-a4b-it:free", prompt_version="v2", rules_version="r2",
+    )
+    assert hash_r1 != hash_r2
+
+
+def test_invalid_cached_recipe_is_rejected_and_regenerated(client, db_session):
+    headers, user_id = create_user_and_token(client, email="bad_cache@example.com")
+    ing = seed_ingredient(db_session, name="تخم‌مرغ")
+    pantry_item = add_pantry_item(db_session, user_id, ing.id, quantity=4.0, unit="piece")
+
+    from app.services.recipe_cache import compute_recipe_cache_hash
+    cache_hash = compute_recipe_cache_hash(
+        user_id=user_id, meal_type="breakfast", servings=2, pantry_items=[pantry_item]
+    )
+
+    # Plant an invalid cached recipe (lunch dish zershk polo with zero matching pantry items!)
+    stale_bad_recipe = Recipe(
+        user_id=user_id,
+        title="زرشک‌پلو با مرغ",
+        summary="غذای ناهار اشتباه در کش صبحانه.",
+        emoji="🍗",
+        cooking_time=50,
+        difficulty="medium",
+        servings=2,
+        ingredients=[
+            {"name": "برنج", "amount": 200.0, "unit": "g", "in_pantry": False},
+            {"name": "سینه مرغ", "amount": 300.0, "unit": "g", "in_pantry": False},
+        ],
+        uses=[],
+        missing=["برنج", "سینه مرغ"],
+        steps=["مرحله ۱", "مرحله ۲", "مرحله ۳", "مرحله ۴"],
+        nutrition={"calories": 550, "protein_g": 35.0, "fiber_g": 2.0, "carbs_g": 60.0, "fat_g": 15.0},
+        cache_hash=cache_hash,
+    )
+    db_session.add(stale_bad_recipe)
+    db_session.commit()
+
+    # Endpoint MUST reject stale/invalid cache entry and regenerate valid breakfast recipes!
+    res = client.post("/suggestions", headers=headers, json={"meal_type": "breakfast", "servings": 2})
+    assert res.status_code == 200
+    data = res.json()
+    assert 1 <= len(data) <= 3
+    for r in data:
+        assert "زرشک" not in r["title"]
+        assert "تخم‌مرغ" in r["uses"]
+        assert len(r["steps"]) >= 5
+
+
+def test_fewer_than_three_valid_recipes_cached_and_served(client, db_session):
+    headers, user_id = create_user_and_token(client, email="partial_cache@example.com")
+    ing = seed_ingredient(db_session, name="لوبیا چیتی")
+    add_pantry_item(db_session, user_id, ing.id, quantity=250.0, unit="g")
+
+    # Dinner with لوبیا چیتی yields 1 valid recipe; verify 1 is returned and cached cleanly
+    res1 = client.post("/suggestions", headers=headers, json={"meal_type": "dinner", "servings": 2})
+    assert res1.status_code == 200
+    data1 = res1.json()
+    assert len(data1) == 1
+    assert data1[0]["uses"] == ["لوبیا چیتی"]
+
+    res2 = client.post("/suggestions", headers=headers, json={"meal_type": "dinner", "servings": 2})
+    assert res2.status_code == 200
+    data2 = res2.json()
+    assert [r["id"] for r in data1] == [r["id"] for r in data2]
+
+
+def test_suggestions_identical_validation_in_fake_and_openrouter_modes(client, db_session, monkeypatch):
+    import json
+    import httpx
+    from unittest.mock import AsyncMock
+    from app.llm.config import LLMConfig
+    from app.llm.openrouter_client import OpenRouterLLMService
+
+    headers_fake, user_fake = create_user_and_token(client, email="parity_fake@example.com")
+    headers_real, user_real = create_user_and_token(client, email="parity_real@example.com")
+    ing = seed_ingredient(db_session, name="تخم‌مرغ")
+    add_pantry_item(db_session, user_fake, ing.id, quantity=4.0, unit="piece")
+    add_pantry_item(db_session, user_real, ing.id, quantity=4.0, unit="piece")
+
+    # Fake mode
+    res_fake = client.post("/suggestions", headers=headers_fake, json={"meal_type": "breakfast", "servings": 2})
+    assert res_fake.status_code == 200
+    fake_recipes = res_fake.json()
+
+    # OpenRouter mode mocked to return same dishes but with FALSE pantry claims (uses=[], in_pantry=False)
+    mock_payload_recipes = [
+        {
+            "title": r["title"],
+            "summary": r["summary"],
+            "emoji": r["emoji"],
+            "time_minutes": r["cooking_time"],
+            "difficulty": r["difficulty"],
+            "servings": r["servings"],
+            "ingredients": [{**i, "in_pantry": False} for i in r["ingredients"]],
+            "uses": ["زعفران تقلبی"],
+            "missing": [],
+            "steps": r["steps"],
+            "nutrition": r["nutrition"],
+        }
+        for r in fake_recipes
+    ]
+    mock_http = AsyncMock(spec=httpx.AsyncClient)
+    mock_http.post.return_value = httpx.Response(
+        status_code=200,
+        json={
+            "id": "parity-1",
+            "choices": [{"message": {"role": "assistant", "content": json.dumps(mock_payload_recipes)}}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 200},
+        },
+        request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"),
+    )
+    openrouter_svc = OpenRouterLLMService(config=LLMConfig(llm_api_key="test"), client=mock_http)
+    monkeypatch.setattr("app.routers.suggestions.get_llm_service", lambda: openrouter_svc)
+
+    res_real = client.post("/suggestions", headers=headers_real, json={"meal_type": "breakfast", "servings": 2})
+    assert res_real.status_code == 200
+    real_recipes = res_real.json()
+
+    # Shared validator produces IDENTICAL recalculated uses, missing, and in_pantry flags!
+    assert len(real_recipes) == len(fake_recipes)
+    for r_fake, r_real in zip(fake_recipes, real_recipes):
+        assert r_real["uses"] == r_fake["uses"]
+        assert r_real["missing"] == r_fake["missing"]
+        assert r_real["ingredients"] == r_fake["ingredients"]

@@ -46,4 +46,4 @@ class LLMService(Protocol):
     async def generate_recipes(
         self, pantry_items: list[PantryItemInput],
         meal_type: MealType, servings: int,
-    ) -> list[Recipe]: ...      # exactly 3 recipes
+    ) -> list[Recipe]: ...      # 1 to 3 validated recipes

@@ -9,9 +9,19 @@ from sqlalchemy.pool import StaticPool
 from app.database import Base, get_db
 from app.main import app
 from app import rate_limiter
+from app.llm.factory import reset_llm_service
 
 # Disable rate limiting for unit tests to prevent test client throttling
 rate_limiter.RATE_LIMIT_ENABLED = False
+
+
+@pytest.fixture(autouse=True)
+def isolate_llm_mode_for_tests(monkeypatch):
+    """Ensures automated tests run in deterministic fake/mocked mode even if .env has LLM_MODE=real."""
+    monkeypatch.setenv("LLM_MODE", "fake")
+    reset_llm_service()
+    yield
+    reset_llm_service()
 
 
 

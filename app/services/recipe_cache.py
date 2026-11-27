@@ -1,17 +1,21 @@
 import hashlib
 import json
+import logging
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from typing import Sequence
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.llm.config import get_llm_config
-from app.llm.interface import Recipe as LLMRecipe
+from app.llm.interface import MealType, PantryItemInput, Recipe as LLMRecipe
 from app.llm.prompts import PROMPT_VERSION
+from app.llm.validator import RULES_VERSION, validate_and_normalize_recipes
 from app.models.pantry_item import PantryItem, utc_now_naive
 from app.models.recipe import Recipe
+
+logger = logging.getLogger("safreyar.cache")
 
 # Configurable cache expiration in hours (default: 24.0 hours)
 DEFAULT_CACHE_EXPIRE_HOURS = 24.0
@@ -31,17 +35,20 @@ def compute_recipe_cache_hash(
     pantry_items: Sequence[PantryItem],
     model_name: str | None = None,
     prompt_version: str | None = None,
+    rules_version: str | None = None,
 ) -> str:
     """Computes a deterministic, collision-resistant SHA-256 cache key.
 
     Incorporates user_id, meal_type, servings, configured LLM model, prompt version,
-    and normalized/sorted pantry inventory (including IDs, quantities, units, and expiry dates).
-    Any modification in model, prompt version, quantity, unit, or expiration produces a distinct hash.
+    recommendation rules version, and normalized/sorted pantry inventory
+    (including IDs, quantities, units, and expiry dates).
     """
     if model_name is None:
         model_name = get_llm_config().llm_model
     if prompt_version is None:
         prompt_version = PROMPT_VERSION
+    if rules_version is None:
+        rules_version = RULES_VERSION
 
     normalized_items = []
     for item in pantry_items:
@@ -61,6 +68,7 @@ def compute_recipe_cache_hash(
         "servings": int(servings),
         "model_name": model_name.strip(),
         "prompt_version": prompt_version.strip(),
+        "rules_version": rules_version.strip(),
         "pantry": [
             {
                 "id": ing_id,
@@ -77,12 +85,56 @@ def compute_recipe_cache_hash(
     return hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
 
 
+def _db_recipes_pass_validation(
+    cached: list[Recipe],
+    pantry_inputs: list[PantryItemInput],
+    meal_type: MealType,
+) -> bool:
+    """Re-validates cached ORM Recipe records against current shared recommendation rules."""
+    try:
+        llm_recipes = [
+            LLMRecipe(
+                title=r.title,
+                summary=r.summary,
+                emoji=r.emoji,
+                time_minutes=r.cooking_time,
+                difficulty=r.difficulty,  # type: ignore[arg-type]
+                servings=r.servings,
+                ingredients=r.ingredients,  # type: ignore[arg-type]
+                uses=r.uses,
+                missing=r.missing,
+                steps=r.steps,
+                nutrition=r.nutrition,  # type: ignore[arg-type]
+            )
+            for r in cached
+        ]
+    except Exception as err:
+        logger.warning("Cached recipe failed Pydantic conversion: %s", err)
+        return False
+
+    result = validate_and_normalize_recipes(
+        recipes=llm_recipes,
+        pantry_items=pantry_inputs,
+        meal_type=meal_type,
+    )
+    if len(result.valid_recipes) != len(cached):
+        logger.warning(
+            "Cached recipes failed shared validation (%d/%d valid); invalidating cache entry.",
+            len(result.valid_recipes),
+            len(cached),
+        )
+        return False
+    return True
+
+
 def get_cached_recipes(
     db: Session,
     user_id: int,
     cache_hash: str,
+    pantry_inputs: list[PantryItemInput] | None = None,
+    meal_type: MealType | None = None,
 ) -> list[Recipe] | None:
-    """Retrieves cached recipes from PostgreSQL if matching and not expired."""
+    """Retrieves cached recipes (1 to 3) from PostgreSQL if matching, unexpired, and valid."""
     expire_hours = get_cache_expire_hours()
     cutoff_time = utc_now_naive() - timedelta(hours=expire_hours)
 
@@ -96,10 +148,14 @@ def get_cached_recipes(
         .order_by(Recipe.id.asc())
     )
     cached = list(db.scalars(stmt).all())
-    if len(cached) == 3:
-        return cached
+    if not (1 <= len(cached) <= 3):
+        return None
 
-    return None
+    if pantry_inputs is not None and meal_type is not None:
+        if not _db_recipes_pass_validation(cached, pantry_inputs, meal_type):
+            return None
+
+    return cached
 
 
 def save_recipes_to_db(
@@ -109,6 +165,14 @@ def save_recipes_to_db(
     cache_hash: str,
 ) -> list[Recipe]:
     """Persists validated LLM recipes to PostgreSQL associated with the user and cache hash."""
+    # Remove any prior stale records with the exact same cache_hash before saving validated batch
+    db.execute(
+        delete(Recipe).where(
+            Recipe.user_id == user_id,
+            Recipe.cache_hash == cache_hash,
+        )
+    )
+
     db_records: list[Recipe] = []
     for r in recipes:
         db_recipe = Recipe(

@@ -21,6 +21,7 @@ from app.llm.interface import (
 )
 from app.llm.prompts import SYSTEM_PROMPT, build_retry_prompt, build_user_prompt
 from app.llm.telemetry import log_llm_telemetry
+from app.llm.validator import validate_and_normalize_recipes
 
 logger = logging.getLogger("safreyar.llm.openrouter")
 
@@ -39,7 +40,7 @@ def _clean_json_text(raw_text: str) -> str:
 
 
 def _parse_and_validate_recipes(raw_text: str) -> list[Recipe]:
-    """Parses JSON text and strictly validates that exactly 3 recipes are returned."""
+    """Parses JSON text and validates schema for 1 to 3 recipes."""
     cleaned = _clean_json_text(raw_text)
     try:
         data = json.loads(cleaned)
@@ -56,9 +57,9 @@ def _parse_and_validate_recipes(raw_text: str) -> list[Recipe]:
     if not isinstance(data, list):
         raise ValueError(f"Expected a JSON list, got {type(data).__name__}")
 
-    if len(data) != 3:
+    if not (1 <= len(data) <= 3):
         raise ValueError(
-            f"Expected exactly 3 recipes, but received {len(data)} recipes."
+            f"Expected 1 to 3 recipes, but received {len(data)} recipes."
         )
 
     recipes: list[Recipe] = []
@@ -262,7 +263,7 @@ class OpenRouterLLMService(LLMService):
         request_id: str | None = None,
         **kwargs: Any,
     ) -> list[Recipe]:
-        """Generates exactly 3 recipes from pantry items with one-shot retry validation."""
+        """Generates 1 to 3 validated recipes from pantry items with one-shot retry validation."""
         initial_prompt = build_user_prompt(pantry_items, meal_type, servings)
 
         # Attempt 1
@@ -270,21 +271,32 @@ class OpenRouterLLMService(LLMService):
             initial_prompt, attempt=1, user_id=user_id, request_id=request_id
         )
         first_error_msg = ""
+        attempt1_valid: list[Recipe] = []
         try:
-            recipes = _parse_and_validate_recipes(raw_text)
-            log_llm_telemetry(
-                user_id=user_id,
-                request_id=request_id,
-                model_name=self.config.llm_model,
-                input_tokens=in_tok1,
-                output_tokens=out_tok1,
-                latency_ms=lat1,
-                status="success",
-                retry_required=False,
-                from_cache=False,
-                is_fake=False,
+            parsed_recipes = _parse_and_validate_recipes(raw_text)
+            val1 = validate_and_normalize_recipes(parsed_recipes, pantry_items, meal_type)
+            attempt1_valid = val1.valid_recipes
+            if len(val1.valid_recipes) == len(parsed_recipes) and len(val1.valid_recipes) > 0:
+                log_llm_telemetry(
+                    user_id=user_id,
+                    request_id=request_id,
+                    model_name=self.config.llm_model,
+                    input_tokens=in_tok1,
+                    output_tokens=out_tok1,
+                    latency_ms=lat1,
+                    status="success",
+                    retry_required=False,
+                    from_cache=False,
+                    is_fake=False,
+                )
+                return val1.valid_recipes[:3]
+            first_error_msg = "\n".join(val1.rejection_reasons) or "Some recipes failed semantic validation."
+            logger.warning(
+                "First OpenRouter semantic validation flagged issues (%d/%d valid); triggering one-shot retry. Reasons: %s",
+                len(val1.valid_recipes),
+                len(parsed_recipes),
+                first_error_msg,
             )
-            return recipes
         except ValueError as first_err:
             first_error_msg = str(first_err)
             logger.warning(
@@ -301,7 +313,14 @@ class OpenRouterLLMService(LLMService):
         total_out = out_tok1 + out_tok2
         total_lat = lat1 + lat2
         try:
-            recipes = _parse_and_validate_recipes(raw_retry_text)
+            parsed_retry = _parse_and_validate_recipes(raw_retry_text)
+            val2 = validate_and_normalize_recipes(parsed_retry, pantry_items, meal_type)
+            final_valid = val2.valid_recipes[:3] if val2.valid_recipes else attempt1_valid[:3]
+            if not final_valid:
+                raise ValueError(
+                    "\n".join(val2.rejection_reasons) or "No valid recipes passed backend validation after retry."
+                )
+
             log_llm_telemetry(
                 user_id=user_id,
                 request_id=request_id,
@@ -314,8 +333,23 @@ class OpenRouterLLMService(LLMService):
                 from_cache=False,
                 is_fake=False,
             )
-            return recipes
+            return final_valid
         except ValueError as second_err:
+            if attempt1_valid:
+                log_llm_telemetry(
+                    user_id=user_id,
+                    request_id=request_id,
+                    model_name=self.config.llm_model,
+                    input_tokens=total_in,
+                    output_tokens=total_out,
+                    latency_ms=total_lat,
+                    status="success",
+                    retry_required=True,
+                    from_cache=False,
+                    is_fake=False,
+                )
+                return attempt1_valid[:3]
+
             log_llm_telemetry(
                 user_id=user_id,
                 request_id=request_id,

@@ -24,6 +24,7 @@ from app.llm import (
     LLMTimeout,
     PantryItemInput,
     get_llm_service,
+    validate_and_normalize_recipes,
 )
 from app.llm.telemetry import log_llm_telemetry
 from app.models import PantryItem, User
@@ -93,7 +94,19 @@ async def generate_suggestions(
             detail="تمام مواد غذایی موجود در انبار شما منقضی شده‌اند. لطفاً مواد تازه به انبار خود اضافه کنید."
         )
 
-    # 4. Compute deterministic cache hash based on safe pantry inventory
+    # 4. Transform verified safe DB records to LLM input contracts
+    pantry_inputs = [
+        PantryItemInput(
+            name=item.ingredient.name,
+            quantity=item.quantity,
+            unit=item.unit,
+            expiry_date=item.expiry_date,
+        )
+        for item in safe_pantry_records
+        if item.ingredient
+    ]
+
+    # 5. Compute deterministic cache hash based on safe pantry inventory
     cache_hash = compute_recipe_cache_hash(
         user_id=current_user.id,
         meal_type=payload.meal_type,
@@ -101,12 +114,14 @@ async def generate_suggestions(
         pantry_items=safe_pantry_records,
     )
 
-    # 5. Check cache in database
+    # 6. Check cache in database and re-validate against shared rules
     try:
         cached_recipes = get_cached_recipes(
             db=db,
             user_id=current_user.id,
             cache_hash=cache_hash,
+            pantry_inputs=pantry_inputs,
+            meal_type=payload.meal_type,
         )
     except SQLAlchemyError as err:
         logger.exception("Database error while checking recipe cache for user_id=%d: %s", current_user.id, err)
@@ -129,18 +144,6 @@ async def generate_suggestions(
             from_cache=True,
         )
         return cached_recipes
-
-    # 6. Transform verified safe DB records to LLM input contracts
-    pantry_inputs = [
-        PantryItemInput(
-            name=item.ingredient.name,
-            quantity=item.quantity,
-            unit=item.unit,
-            expiry_date=item.expiry_date,
-        )
-        for item in safe_pantry_records
-        if item.ingredient
-    ]
 
     # 7. Call LLM service
     request_id = str(uuid.uuid4())
@@ -183,12 +186,26 @@ async def generate_suggestions(
         )
         raise LLMProviderException() from err
 
-    # 8. Persist validated recipes in PostgreSQL with cache hash
+    # 8. Independent backend validation gate before DB persistence
+    final_validation = validate_and_normalize_recipes(
+        recipes=generated_recipes,
+        pantry_items=pantry_inputs,
+        meal_type=payload.meal_type,
+    )
+    if not final_validation.valid_recipes:
+        logger.error(
+            "All LLM recipes failed final backend validation for user_id=%d: %s",
+            current_user.id,
+            final_validation.rejection_reasons,
+        )
+        raise InvalidLLMResponseException()
+
+    # 9. Persist validated recipes in PostgreSQL with cache hash
     try:
         saved_recipes = save_recipes_to_db(
             db=db,
             user_id=current_user.id,
-            recipes=generated_recipes,
+            recipes=final_validation.valid_recipes[:3],
             cache_hash=cache_hash,
         )
     except SQLAlchemyError as err:
