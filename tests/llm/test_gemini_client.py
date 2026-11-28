@@ -681,3 +681,75 @@ async def test_gemini_403_location_block_maps_to_provider_error():
     service = GeminiLLMService(config=LLMConfig(gemini_api_key="test-key"), client=mock_client)
     with pytest.raises(LLMProviderError, match="VPN"):
         await service.generate_recipes([PantryItemInput(name="نان", quantity=1.0, unit="piece")], "breakfast", 1)
+
+
+@pytest.mark.anyio
+async def test_gemini_exclude_titles_triggers_retry_when_repeated_and_prefers_fresh():
+    repeated_resp = """[
+      {
+        "title": "املت گوجه‌فرنگی قهوه‌خانه‌ای",
+        "summary": "صبحانه گرم با تخم‌مرغ تازه و گوجه‌فرنگی پخته.",
+        "emoji": "🍳",
+        "time_minutes": 15,
+        "difficulty": "easy",
+        "servings": 2,
+        "ingredients": [
+          {"name": "تخم‌مرغ", "amount": 2.0, "unit": "piece", "in_pantry": true},
+          {"name": "گوجه‌فرنگی", "amount": 2.0, "unit": "piece", "in_pantry": false}
+        ],
+        "uses": ["تخم‌مرغ"],
+        "missing": ["گوجه‌فرنگی"],
+        "steps": [
+          "گوجه‌ها را نگینی ریز خرد کنید.",
+          "در تابه ۵ دقیقه روی حرارت متوسط تفت دهید.",
+          "روغن و نمک و فلفل اضافه کنید.",
+          "تخم‌مرغ‌ها را بشکنید و با حرارت ملایم بپزید.",
+          "با نان تازه سرو کنید."
+        ],
+        "nutrition": {"calories": 230, "protein_g": 14, "fiber_g": 2, "carbs_g": 7, "fat_g": 15}
+      }
+    ]"""
+    fresh_resp = """[
+      {
+        "title": "نرگسی اسفناج و تخم‌مرغ",
+        "summary": "صبحانه سنتی مقوی با اسفناج و تخم‌مرغ تازه.",
+        "emoji": "🥬",
+        "time_minutes": 20,
+        "difficulty": "easy",
+        "servings": 2,
+        "ingredients": [
+          {"name": "تخم‌مرغ", "amount": 2.0, "unit": "piece", "in_pantry": true},
+          {"name": "اسفناج", "amount": 150.0, "unit": "g", "in_pantry": false}
+        ],
+        "uses": ["تخم‌مرغ"],
+        "missing": ["اسفناج"],
+        "steps": [
+          "اسفناج را بشویید و خرد کنید.",
+          "در تابه روی حرارت ملایم ۴ دقیقه تفت دهید.",
+          "کمی روغن و زردچوبه اضافه کنید.",
+          "تخم‌مرغ‌ها را بشکنید و ۳ دقیقه بپزید.",
+          "گرم همراه نان تازه سرو کنید."
+        ],
+        "nutrition": {"calories": 240, "protein_g": 15, "fiber_g": 3.5, "carbs_g": 8, "fat_g": 16}
+      }
+    ]"""
+
+    mock_client = AsyncMock(spec=httpx.AsyncClient)
+    mock_client.post.side_effect = [
+        make_mock_gemini_response(repeated_resp),
+        make_mock_gemini_response(fresh_resp),
+    ]
+
+    service = GeminiLLMService(config=LLMConfig(gemini_api_key="test-key"), client=mock_client)
+    recipes = await service.generate_recipes(
+        [PantryItemInput(name="تخم‌مرغ", quantity=4.0, unit="piece")],
+        "breakfast",
+        2,
+        exclude_titles=["املت گوجه‌فرنگی قهوه‌خانه‌ای"],
+    )
+
+    assert mock_client.post.await_count == 2
+    assert len(recipes) == 1
+    assert recipes[0].title == "نرگسی اسفناج و تخم‌مرغ"
+    first_prompt = mock_client.post.call_args_list[0].kwargs["json"]["contents"][0]["parts"][0]["text"]
+    assert "املت گوجه‌فرنگی قهوه‌خانه‌ای" in first_prompt

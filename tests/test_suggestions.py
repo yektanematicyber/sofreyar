@@ -745,3 +745,35 @@ def test_suggestions_gemini_provider_error_mappings(client, db_session, monkeypa
         assert data["error_code"] == "LLM_PROVIDER_ERROR"
         assert expected_text in data["detail"]
         assert "secret-never-exposed" not in data["detail"]
+
+
+def test_suggestions_refresh_and_exclude_titles_bypasses_cache_and_varies_results(client, db_session):
+    headers, user_id = create_user_and_token(client, email="refresh_more@example.com")
+    egg = seed_ingredient(db_session, name="تخم‌مرغ")
+    tomato = seed_ingredient(db_session, name="گوجه‌فرنگی")
+    add_pantry_item(db_session, user_id, egg.id, quantity=6.0, unit="piece")
+    add_pantry_item(db_session, user_id, tomato.id, quantity=4.0, unit="piece")
+
+    # Initial request
+    res1 = client.post("/suggestions", headers=headers, json={"meal_type": "breakfast", "servings": 2})
+    assert res1.status_code == 200
+    batch1 = res1.json()
+    titles1 = [r["title"] for r in batch1]
+    ids1 = [r["id"] for r in batch1]
+
+    # Refresh with exclude_titles -> bypasses cache and avoids previously shown recipes
+    res2 = client.post(
+        "/suggestions",
+        headers=headers,
+        json={"meal_type": "breakfast", "servings": 2, "refresh": True, "exclude_titles": titles1},
+    )
+    assert res2.status_code == 200
+    batch2 = res2.json()
+    titles2 = [r["title"] for r in batch2]
+    ids2 = [r["id"] for r in batch2]
+
+    assert ids2 != ids1
+    assert set(titles2) != set(titles1)
+    # Previous recipes remain accessible via GET /recipes/{id}
+    old_get = client.get(f"/recipes/{ids1[0]}", headers=headers)
+    assert old_get.status_code == 200

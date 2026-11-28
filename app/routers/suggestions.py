@@ -109,6 +109,9 @@ async def generate_suggestions(
     ]
 
     # 5. Compute deterministic cache hash based on safe pantry inventory
+    cleaned_excludes = [t.strip() for t in payload.exclude_titles if t and t.strip()]
+    bypass_cache = bool(payload.refresh or cleaned_excludes)
+
     cache_hash = compute_recipe_cache_hash(
         user_id=current_user.id,
         meal_type=payload.meal_type,
@@ -116,18 +119,20 @@ async def generate_suggestions(
         pantry_items=safe_pantry_records,
     )
 
-    # 6. Check cache in database and re-validate against shared rules
-    try:
-        cached_recipes = get_cached_recipes(
-            db=db,
-            user_id=current_user.id,
-            cache_hash=cache_hash,
-            pantry_inputs=pantry_inputs,
-            meal_type=payload.meal_type,
-        )
-    except SQLAlchemyError as err:
-        logger.exception("Database error while checking recipe cache for user_id=%d: %s", current_user.id, err)
-        raise DatabaseException() from err
+    # 6. Check cache in database and re-validate against shared rules (unless refresh requested)
+    cached_recipes = None
+    if not bypass_cache:
+        try:
+            cached_recipes = get_cached_recipes(
+                db=db,
+                user_id=current_user.id,
+                cache_hash=cache_hash,
+                pantry_inputs=pantry_inputs,
+                meal_type=payload.meal_type,
+            )
+        except SQLAlchemyError as err:
+            logger.exception("Database error while checking recipe cache for user_id=%d: %s", current_user.id, err)
+            raise DatabaseException() from err
 
     if cached_recipes:
         logger.info(
@@ -153,12 +158,14 @@ async def generate_suggestions(
     model_name = getattr(getattr(llm_service, "config", None), "gemini_model", "fake-persian-model")
 
     try:
+        llm_kwargs = {"exclude_titles": cleaned_excludes} if cleaned_excludes else {}
         generated_recipes = await llm_service.generate_recipes(
             pantry_items=pantry_inputs,
             meal_type=payload.meal_type,
             servings=payload.servings,
             user_id=current_user.id,
             request_id=request_id,
+            **llm_kwargs,
         )
     except LLMTimeout as err:
         logger.warning("LLM call timed out for user_id=%d: %s", current_user.id, err)

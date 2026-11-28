@@ -10,7 +10,7 @@ from app.llm.interface import (
     RecipeIngredient,
 )
 from app.llm.telemetry import log_llm_telemetry
-from app.llm.validator import validate_and_normalize_recipes
+from app.llm.validator import normalize_persian_text, validate_and_normalize_recipes
 
 # ==============================================================================
 # Meal-Type Segmented Authentic Persian Recipe Catalog
@@ -811,6 +811,7 @@ class FakeLLMService(LLMService):
         servings: int,
         user_id: int | None = None,
         request_id: str | None = None,
+        exclude_titles: list[str] | None = None,
         **kwargs: Any,
     ) -> list[Recipe]:
         effective_servings = max(1, servings)
@@ -850,10 +851,17 @@ class FakeLLMService(LLMService):
             meal_type=meal_type,
         )
 
-        # Rank valid recipes by: most pantry matches, highest match ratio, fewest missing items
+        excluded_norms = {
+            normalize_persian_text(title)
+            for title in (exclude_titles or [])
+            if title and normalize_persian_text(title)
+        }
+
+        # Rank valid recipes by: not previously shown first, then pantry match count/ratio, fewest missing
         ranked_valid = sorted(
             validation.valid_recipes,
             key=lambda r: (
+                0 if normalize_persian_text(r.title) in excluded_norms else 1,
                 len(r.uses),
                 len(r.uses) / max(1, len(r.ingredients)),
                 -len(r.missing),

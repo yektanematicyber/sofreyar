@@ -18,6 +18,15 @@ class SuggestionRequest(BaseModel):
         description="تعداد نفرات (باید بزرگتر از صفر باشد)",
         examples=[2],
     )
+    refresh: bool = Field(
+        default=False,
+        description="در صورت true بودن، کش نادیده گرفته شده و پیشنهادهای جدید تولید می‌شود",
+    )
+    exclude_titles: list[str] = Field(
+        default_factory=list,
+        max_length=30,
+        description="عنوان غذاهایی که قبلاً نمایش داده شده‌اند تا در پیشنهاد جدید تکرار نشوند",
+    )
 
 
 class RecipeIngredientOut(BaseModel):

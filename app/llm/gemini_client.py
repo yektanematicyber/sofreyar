@@ -23,7 +23,7 @@ from app.llm.interface import (
 )
 from app.llm.prompts import SYSTEM_PROMPT, build_retry_prompt, build_user_prompt
 from app.llm.telemetry import log_llm_telemetry
-from app.llm.validator import validate_and_normalize_recipes
+from app.llm.validator import normalize_persian_text, validate_and_normalize_recipes
 
 logger = logging.getLogger("safreyar.llm.gemini")
 
@@ -100,6 +100,46 @@ def _extract_safe_error_detail(response: httpx.Response, api_key: str) -> tuple[
 
 class _GeminiTruncatedResponse(ValueError):
     """Internal signal when Gemini stops with finishReason == MAX_TOKENS."""
+
+
+def _is_excluded_title(title: str, excluded_norms: set[str]) -> bool:
+    norm = normalize_persian_text(title)
+    return bool(norm and norm in excluded_norms)
+
+
+def _select_fresh_recipes(
+    primary: list[Recipe],
+    secondary: list[Recipe],
+    excluded_norms: set[str],
+    limit: int = 3,
+) -> list[Recipe]:
+    """Prefers non-excluded, deduplicated recipes across retry attempts before falling back."""
+    chosen: list[Recipe] = []
+    seen_titles: set[str] = set()
+
+    for pool in (primary, secondary):
+        for recipe in pool:
+            norm = normalize_persian_text(recipe.title)
+            if norm in seen_titles or (excluded_norms and norm in excluded_norms):
+                continue
+            seen_titles.add(norm)
+            chosen.append(recipe)
+            if len(chosen) >= limit:
+                return chosen
+
+    if chosen:
+        return chosen
+
+    for pool in (primary, secondary):
+        for recipe in pool:
+            norm = normalize_persian_text(recipe.title)
+            if norm in seen_titles:
+                continue
+            seen_titles.add(norm)
+            chosen.append(recipe)
+            if len(chosen) >= limit:
+                return chosen
+    return chosen
 
 
 class GeminiLLMService(LLMService):
@@ -420,10 +460,22 @@ class GeminiLLMService(LLMService):
         servings: int,
         user_id: int | None = None,
         request_id: str | None = None,
+        exclude_titles: list[str] | None = None,
         **kwargs: Any,
     ) -> list[Recipe]:
         """Generates 1 to 3 validated Persian recipes from pantry items with one-shot retry validation."""
-        initial_prompt = build_user_prompt(pantry_items, meal_type, servings)
+        cleaned_excludes = [t.strip() for t in (exclude_titles or []) if t and t.strip()][:30]
+        excluded_norms = {
+            normalize_persian_text(t)
+            for t in cleaned_excludes
+            if normalize_persian_text(t)
+        }
+        initial_prompt = build_user_prompt(
+            pantry_items,
+            meal_type,
+            servings,
+            exclude_titles=cleaned_excludes,
+        )
 
         # Attempt 1
         raw_text, in_tok1, out_tok1, lat1, finish1 = await self._call_model(
@@ -439,7 +491,14 @@ class GeminiLLMService(LLMService):
             parsed_recipes = _parse_and_validate_recipes(raw_text)
             val1 = validate_and_normalize_recipes(parsed_recipes, pantry_items, meal_type)
             attempt1_valid = val1.valid_recipes
-            if len(val1.valid_recipes) == len(parsed_recipes) and len(val1.valid_recipes) > 0:
+            repeated_titles = [
+                r.title for r in val1.valid_recipes if _is_excluded_title(r.title, excluded_norms)
+            ]
+            if (
+                len(val1.valid_recipes) == len(parsed_recipes)
+                and len(val1.valid_recipes) > 0
+                and not repeated_titles
+            ):
                 log_llm_telemetry(
                     user_id=user_id,
                     request_id=request_id,
@@ -453,11 +512,19 @@ class GeminiLLMService(LLMService):
                     is_fake=False,
                 )
                 return val1.valid_recipes[:3]
-            first_error_msg = "\n".join(val1.rejection_reasons) or "Some recipes failed semantic validation."
+
+            reasons = list(val1.rejection_reasons)
+            if repeated_titles:
+                reasons.append(
+                    "دستورهای تکراری که باید با غذاهای کاملاً جدید جایگزین شوند: "
+                    + "، ".join(repeated_titles)
+                )
+            first_error_msg = "\n".join(reasons) or "Some recipes failed semantic validation."
             logger.warning(
-                "First Gemini semantic validation flagged issues (%d/%d valid); triggering one-shot retry.",
+                "First Gemini validation flagged issues (%d/%d valid, %d repeated); triggering one-shot retry.",
                 len(val1.valid_recipes),
                 len(parsed_recipes),
+                len(repeated_titles),
             )
         except ValueError as first_err:
             first_error_msg = str(first_err)
@@ -481,7 +548,7 @@ class GeminiLLMService(LLMService):
                 )
             parsed_retry = _parse_and_validate_recipes(raw_retry_text)
             val2 = validate_and_normalize_recipes(parsed_retry, pantry_items, meal_type)
-            final_valid = val2.valid_recipes[:3] if val2.valid_recipes else attempt1_valid[:3]
+            final_valid = _select_fresh_recipes(val2.valid_recipes, attempt1_valid, excluded_norms)
             if not final_valid:
                 raise ValueError(
                     "\n".join(val2.rejection_reasons) or "No valid recipes passed backend validation after retry."
@@ -514,7 +581,7 @@ class GeminiLLMService(LLMService):
                     from_cache=False,
                     is_fake=False,
                 )
-                return attempt1_valid[:3]
+                return _select_fresh_recipes(attempt1_valid, [], excluded_norms)
 
             log_llm_telemetry(
                 user_id=user_id,

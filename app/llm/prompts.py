@@ -103,6 +103,7 @@ def build_user_prompt(
     pantry_items: list[PantryItemInput],
     meal_type: MealType,
     servings: int,
+    exclude_titles: list[str] | None = None,
 ) -> str:
     """Builds the user prompt, prioritizing items expiring soonest and enforcing meal_type."""
     items_with_expiry = [item for item in pantry_items if item.expiry_date is not None]
@@ -141,6 +142,16 @@ def build_user_prompt(
     meal_type_fa = MEAL_TYPE_PERSIAN.get(meal_type, meal_type)
     meal_rule = MEAL_TYPE_RULES_PERSIAN.get(meal_type, "")
 
+    cleaned_excludes = [t.strip() for t in (exclude_titles or []) if t and t.strip()]
+    exclude_block = ""
+    if cleaned_excludes:
+        excluded_list = "، ".join(f"«{t}»" for t in cleaned_excludes[:24])
+        exclude_block = (
+            "\nغذاهای زیر قبلاً به کاربر پیشنهاد شده‌اند و نباید دوباره پیشنهاد شوند:\n"
+            f"- {excluded_list}\n"
+            "اکیداً از تکرار این غذاها (حتی با تغییر جزئی نام) خودداری کنید و ۳ دستور پخت کاملاً جدید، متنوع و متناسب با همین وعده و مواد انبار ارائه دهید.\n"
+        )
+
     prompt = f"""اطلاعات درخواست کاربر:
 - وعده غذایی مورد نظر: {meal_type_fa} ({meal_type})
 - قانون اختصاصی این وعده: {meal_rule}
@@ -148,7 +159,7 @@ def build_user_prompt(
 
 موجودی انبار و یخچال کاربر (مرتب‌شده بر اساس نزدیک‌ترین تاریخ انقضا در ابتدا):
 {inventory_text}
-
+{exclude_block}
 یادآوری الزامات حیاتی، کیفی و ایمنی:
 ۱. هر دستور پخت **باید** فقط مناسب وعده «{meal_type_fa}» باشد و **حتماً** از حداقل ۱ ماده غذایی سالم موجود در لیست بالا استفاده کند (فیلد uses نباید خالی باشد و تعداد اقلام missing تا حد ممکن کم باشد).
 ۲. مواد سالم رو به انقضا را در اولویت مصرف قرار دهید، اما هرگز از اقلام منقضی‌شده و فاسد استفاده نکنید.

@@ -5,7 +5,7 @@ import os
 from datetime import timedelta
 from typing import Sequence
 
-from sqlalchemy import delete, select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.llm.config import get_llm_config
@@ -165,12 +165,14 @@ def save_recipes_to_db(
     cache_hash: str,
 ) -> list[Recipe]:
     """Persists validated LLM recipes to PostgreSQL associated with the user and cache hash."""
-    # Remove any prior stale records with the exact same cache_hash before saving validated batch
+    # Detach any prior cached entries with the same cache_hash while preserving saved recipes for GET /recipes/{id}
     db.execute(
-        delete(Recipe).where(
+        update(Recipe)
+        .where(
             Recipe.user_id == user_id,
             Recipe.cache_hash == cache_hash,
         )
+        .values(cache_hash=None)
     )
 
     db_records: list[Recipe] = []
