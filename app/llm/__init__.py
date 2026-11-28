@@ -1,9 +1,16 @@
 from app.llm.config import LLMConfig, get_llm_config
 from app.llm.factory import close_llm_service, get_llm_service, reset_llm_service
 from app.llm.fake import FakeLLMService
+from app.llm.gemini_client import (
+    GeminiLLMService,
+    _clean_json_text,
+    _parse_and_validate_recipes,
+)
 from app.llm.interface import (
     LLMAuthenticationError,
+    LLMInvalidRequestError,
     LLMInvalidResponse,
+    LLMModelNotFoundError,
     LLMProviderError,
     LLMRateLimitError,
     LLMService,
@@ -13,11 +20,6 @@ from app.llm.interface import (
     PantryItemInput,
     Recipe,
     RecipeIngredient,
-)
-from app.llm.openrouter_client import (
-    OpenRouterLLMService,
-    _clean_json_text,
-    _parse_and_validate_recipes,
 )
 from app.llm.prompts import PROMPT_VERSION, SYSTEM_PROMPT, build_retry_prompt, build_user_prompt
 from app.llm.validator import (
@@ -30,16 +32,18 @@ from app.llm.validator import (
 
 __all__ = [
     "FakeLLMService",
+    "GeminiLLMService",
     "LLMAuthenticationError",
     "LLMConfig",
+    "LLMInvalidRequestError",
     "LLMInvalidResponse",
+    "LLMModelNotFoundError",
     "LLMProviderError",
     "LLMRateLimitError",
     "LLMService",
     "LLMTimeout",
     "MealType",
     "Nutrition",
-    "OpenRouterLLMService",
     "PROMPT_VERSION",
     "PantryItemInput",
     "RULES_VERSION",

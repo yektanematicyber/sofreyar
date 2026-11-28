@@ -1,4 +1,9 @@
 
+import os
+
+# Isolate unit tests from developer .env DATABASE_URL (e.g. postgresql+psycopg://)
+os.environ["DATABASE_URL"] = "sqlite://"
+
 import pytest
 
 from fastapi.testclient import TestClient
@@ -19,6 +24,7 @@ rate_limiter.RATE_LIMIT_ENABLED = False
 def isolate_llm_mode_for_tests(monkeypatch):
     """Ensures automated tests run in deterministic fake/mocked mode even if .env has LLM_MODE=real."""
     monkeypatch.setenv("LLM_MODE", "fake")
+    monkeypatch.setenv("LLM_PROVIDER", "google")
     reset_llm_service()
     yield
     reset_llm_service()

@@ -18,7 +18,9 @@ from app.exceptions import (
 )
 from app.llm import (
     LLMAuthenticationError,
+    LLMInvalidRequestError,
     LLMInvalidResponse,
+    LLMModelNotFoundError,
     LLMProviderError,
     LLMRateLimitError,
     LLMTimeout,
@@ -148,7 +150,7 @@ async def generate_suggestions(
     # 7. Call LLM service
     request_id = str(uuid.uuid4())
     llm_service = get_llm_service()
-    model_name = getattr(getattr(llm_service, "config", None), "llm_model", "fake-persian-model")
+    model_name = getattr(getattr(llm_service, "config", None), "gemini_model", "fake-persian-model")
 
     try:
         generated_recipes = await llm_service.generate_recipes(
@@ -164,6 +166,12 @@ async def generate_suggestions(
     except LLMInvalidResponse as err:
         logger.error("LLM generated invalid response for user_id=%d: %s", current_user.id, err)
         raise InvalidLLMResponseException() from err
+    except LLMInvalidRequestError as err:
+        logger.error("LLM rejected request format for user_id=%d: %s", current_user.id, err)
+        raise LLMProviderException(detail="ساختار درخواست ارسالی به سرویس هوش مصنوعی معتبر نبود.") from err
+    except LLMModelNotFoundError as err:
+        logger.error("Configured LLM model unavailable for user_id=%d: %s", current_user.id, err)
+        raise LLMProviderException(detail="مدل هوش مصنوعی انتخاب‌شده در دسترس نیست.") from err
     except LLMAuthenticationError as err:
         logger.error("LLM authentication failure for user_id=%d: %s", current_user.id, err)
         raise LLMProviderException(detail="خطا در احراز هویت سرویس هوش مصنوعی.") from err

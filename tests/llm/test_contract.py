@@ -125,11 +125,12 @@ def test_factory_returns_real_when_configured(monkeypatch):
     from app.llm.factory import reset_llm_service
     reset_llm_service()
     monkeypatch.setenv("LLM_MODE", "real")
-    monkeypatch.setenv("LLM_API_KEY", "sk-or-v1-test-key-12345")
-    from app.llm.openrouter_client import OpenRouterLLMService
+    monkeypatch.setenv("LLM_PROVIDER", "google")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key-12345")
+    from app.llm.gemini_client import GeminiLLMService
 
     service = get_llm_service()
-    assert isinstance(service, OpenRouterLLMService)
+    assert isinstance(service, GeminiLLMService)
     reset_llm_service()
 
 

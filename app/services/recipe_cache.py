@@ -44,7 +44,7 @@ def compute_recipe_cache_hash(
     (including IDs, quantities, units, and expiry dates).
     """
     if model_name is None:
-        model_name = get_llm_config().llm_model
+        model_name = get_llm_config().gemini_model
     if prompt_version is None:
         prompt_version = PROMPT_VERSION
     if rules_version is None:

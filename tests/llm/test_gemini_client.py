@@ -1,3 +1,4 @@
+import json
 from datetime import date, timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -5,20 +6,23 @@ import httpx
 import pytest
 
 from app.llm.config import LLMConfig
+from app.llm.gemini_client import (
+    GeminiLLMService,
+    _clean_json_text,
+    _parse_and_validate_recipes,
+)
 from app.llm.interface import (
     LLMAuthenticationError,
+    LLMInvalidRequestError,
     LLMInvalidResponse,
+    LLMModelNotFoundError,
     LLMProviderError,
     LLMRateLimitError,
     LLMTimeout,
     PantryItemInput,
 )
-from app.llm.openrouter_client import (
-    OpenRouterLLMService,
-    _clean_json_text,
-    _parse_and_validate_recipes,
-)
 from app.llm.prompts import build_user_prompt
+from app.llm.telemetry import log_llm_telemetry
 
 SAMPLE_VALID_RECIPES_JSON = """[
   {
@@ -110,38 +114,41 @@ SAMPLE_VALID_RECIPES_JSON = """[
 ]"""
 
 
-def make_mock_openrouter_response(
+def make_mock_gemini_response(
     content_text: str,
     status_code: int = 200,
     prompt_tokens: int = 150,
     completion_tokens: int = 400,
     extra_json: dict | None = None,
+    model_id: str = "gemini-3.5-flash-lite",
 ) -> httpx.Response:
     if extra_json is not None:
         payload = extra_json
     else:
         payload = {
-            "id": "gen-test-12345",
-            "choices": [
+            "candidates": [
                 {
-                    "message": {
-                        "role": "assistant",
-                        "content": content_text,
+                    "content": {
+                        "parts": [{"text": content_text}],
+                        "role": "model",
                     },
-                    "finish_reason": "stop",
+                    "finishReason": "STOP",
                 }
             ],
-            "usage": {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": prompt_tokens + completion_tokens,
+            "usageMetadata": {
+                "promptTokenCount": prompt_tokens,
+                "candidatesTokenCount": completion_tokens,
+                "totalTokenCount": prompt_tokens + completion_tokens,
             },
         }
 
     return httpx.Response(
         status_code=status_code,
         json=payload,
-        request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"),
+        request=httpx.Request(
+            "POST",
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent",
+        ),
     )
 
 
@@ -163,13 +170,22 @@ def test_parse_and_validate_recipes_invalid_counts():
     with pytest.raises(ValueError, match="Expected 1 to 3 recipes, but received 0 recipes"):
         _parse_and_validate_recipes("[]")
 
-    four_items = (
-        [{"title": f"غذا {i}", "summary": "توضیح کامل غذا برای تست", "emoji": "🍳", "time_minutes": 15,
-          "difficulty": "easy", "servings": 2, "ingredients": [], "uses": [], "missing": [],
-          "steps": ["مرحله ۱"], "nutrition": {"calories": 100, "protein_g": 5, "fiber_g": 1, "carbs_g": 5, "fat_g": 5}}
-         for i in range(4)]
-    )
-    import json
+    four_items = [
+        {
+            "title": f"غذا {i}",
+            "summary": "توضیح کامل غذا برای تست",
+            "emoji": "🍳",
+            "time_minutes": 15,
+            "difficulty": "easy",
+            "servings": 2,
+            "ingredients": [],
+            "uses": [],
+            "missing": [],
+            "steps": ["مرحله ۱"],
+            "nutrition": {"calories": 100, "protein_g": 5, "fiber_g": 1, "carbs_g": 5, "fat_g": 5},
+        }
+        for i in range(4)
+    ]
     with pytest.raises(ValueError, match="Expected 1 to 3 recipes, but received 4 recipes"):
         _parse_and_validate_recipes(json.dumps(four_items))
 
@@ -220,16 +236,16 @@ def test_build_user_prompt_flags_expired_items_as_unsafe():
 
 
 @pytest.mark.anyio
-async def test_openrouter_valid_json_success():
+async def test_gemini_valid_json_success():
     mock_client = AsyncMock(spec=httpx.AsyncClient)
-    mock_client.post.return_value = make_mock_openrouter_response(SAMPLE_VALID_RECIPES_JSON)
+    mock_client.post.return_value = make_mock_gemini_response(SAMPLE_VALID_RECIPES_JSON)
 
     config = LLMConfig(
-        llm_api_key="sk-or-v1-test",
-        llm_model="google/gemma-4-26b-a4b-it:free",
-        llm_timeout_seconds=5.0,
+        gemini_api_key="AIzaSyTestFakeKeyDoNotLog",
+        gemini_model="gemini-3.5-flash-lite",
+        llm_timeout_seconds=10.0,
     )
-    service = OpenRouterLLMService(config=config, client=mock_client)
+    service = GeminiLLMService(config=config, client=mock_client)
 
     items = [
         PantryItemInput(name="تخم‌مرغ", quantity=6.0, unit="piece"),
@@ -242,17 +258,28 @@ async def test_openrouter_valid_json_success():
     assert recipes[0].title == "املت سبزیجات و گوجه‌فرنگی"
     assert mock_client.post.await_count == 1
 
+    # Verify official Gemini REST endpoint, native payload, and header auth (key NOT in URL)
+    call_args = mock_client.post.call_args
+    called_url = call_args.args[0]
+    assert called_url == "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+    assert "AIzaSy" not in called_url
+    assert call_args.kwargs["headers"]["x-goog-api-key"] == "AIzaSyTestFakeKeyDoNotLog"
+    sent_json = call_args.kwargs["json"]
+    assert "system_instruction" in sent_json
+    assert sent_json["generationConfig"]["responseMimeType"] == "application/json"
+    assert sent_json["generationConfig"]["maxOutputTokens"] == 8192
+
 
 @pytest.mark.anyio
-async def test_openrouter_malformed_json_retry_succeeds():
+async def test_gemini_malformed_json_retry_succeeds():
     mock_client = AsyncMock(spec=httpx.AsyncClient)
     mock_client.post.side_effect = [
-        make_mock_openrouter_response("{invalid json...}"),
-        make_mock_openrouter_response(SAMPLE_VALID_RECIPES_JSON),
+        make_mock_gemini_response("{invalid json...}"),
+        make_mock_gemini_response(SAMPLE_VALID_RECIPES_JSON),
     ]
 
-    config = LLMConfig(llm_api_key="sk-or-v1-test", llm_timeout_seconds=5.0)
-    service = OpenRouterLLMService(config=config, client=mock_client)
+    config = LLMConfig(gemini_api_key="test-gemini-key", llm_timeout_seconds=5.0)
+    service = GeminiLLMService(config=config, client=mock_client)
 
     items = [
         PantryItemInput(name="تخم‌مرغ", quantity=6.0, unit="piece"),
@@ -266,8 +293,7 @@ async def test_openrouter_malformed_json_retry_succeeds():
 
 
 @pytest.mark.anyio
-async def test_openrouter_triggers_retry_on_meal_mismatch_and_false_uses():
-    # Attempt 1 returns زرشک پلو با مرغ for breakfast with false uses!
+async def test_gemini_triggers_retry_on_meal_mismatch_and_false_uses():
     bad_breakfast = """[
       {
         "title": "زرشک‌پلو با مرغ",
@@ -314,27 +340,25 @@ async def test_openrouter_triggers_retry_on_meal_mismatch_and_false_uses():
 
     mock_client = AsyncMock(spec=httpx.AsyncClient)
     mock_client.post.side_effect = [
-        make_mock_openrouter_response(bad_breakfast),
-        make_mock_openrouter_response(valid_breakfast),
+        make_mock_gemini_response(bad_breakfast),
+        make_mock_gemini_response(valid_breakfast),
     ]
 
-    config = LLMConfig(llm_api_key="sk-or-v1-test", llm_timeout_seconds=5.0)
-    service = OpenRouterLLMService(config=config, client=mock_client)
+    config = LLMConfig(gemini_api_key="test-gemini-key", llm_timeout_seconds=5.0)
+    service = GeminiLLMService(config=config, client=mock_client)
 
     items = [PantryItemInput(name="تخم‌مرغ", quantity=4.0, unit="piece")]
     recipes = await service.generate_recipes(items, "breakfast", 2)
 
     assert mock_client.post.await_count == 2
     assert len(recipes) == 1
-    # Validator fixed LLM's missing/false in_pantry flags cleanly
     assert recipes[0].title == "املت گوجه‌فرنگی قهوه‌خانه‌ای"
     assert recipes[0].uses == ["تخم‌مرغ"]
     assert recipes[0].missing == ["گوجه‌فرنگی"]
 
 
 @pytest.mark.anyio
-async def test_openrouter_returns_fewer_than_three_when_partial_valid():
-    # LLM returns 2 recipes where only 1 uses pantry item and matches breakfast
+async def test_gemini_returns_fewer_than_three_when_partial_valid():
     mixed_response = """[
       {
         "title": "املت گوجه‌فرنگی قهوه‌خانه‌ای",
@@ -383,14 +407,13 @@ async def test_openrouter_returns_fewer_than_three_when_partial_valid():
     ]"""
 
     mock_client = AsyncMock(spec=httpx.AsyncClient)
-    # Even after retry, returns mixed_response -> returns ONLY the 1 valid recipe without inventing fillers
     mock_client.post.side_effect = [
-        make_mock_openrouter_response(mixed_response),
-        make_mock_openrouter_response(mixed_response),
+        make_mock_gemini_response(mixed_response),
+        make_mock_gemini_response(mixed_response),
     ]
 
-    config = LLMConfig(llm_api_key="sk-or-v1-test", llm_timeout_seconds=5.0)
-    service = OpenRouterLLMService(config=config, client=mock_client)
+    config = LLMConfig(gemini_api_key="test-gemini-key", llm_timeout_seconds=5.0)
+    service = GeminiLLMService(config=config, client=mock_client)
 
     items = [PantryItemInput(name="تخم‌مرغ", quantity=4.0, unit="piece")]
     recipes = await service.generate_recipes(items, "breakfast", 2)
@@ -400,15 +423,15 @@ async def test_openrouter_returns_fewer_than_three_when_partial_valid():
 
 
 @pytest.mark.anyio
-async def test_openrouter_two_failures_raises_llm_invalid_response():
+async def test_gemini_two_failures_raises_llm_invalid_response():
     mock_client = AsyncMock(spec=httpx.AsyncClient)
     mock_client.post.side_effect = [
-        make_mock_openrouter_response("Not JSON at all"),
-        make_mock_openrouter_response("Still not JSON"),
+        make_mock_gemini_response("Not JSON at all"),
+        make_mock_gemini_response("Still not JSON"),
     ]
 
-    config = LLMConfig(llm_api_key="sk-or-v1-test", llm_timeout_seconds=5.0)
-    service = OpenRouterLLMService(config=config, client=mock_client)
+    config = LLMConfig(gemini_api_key="test-gemini-key", llm_timeout_seconds=5.0)
+    service = GeminiLLMService(config=config, client=mock_client)
 
     items = [PantryItemInput(name="ماست", quantity=500.0, unit="g")]
     with pytest.raises(LLMInvalidResponse, match="invalid response after retry"):
@@ -418,12 +441,12 @@ async def test_openrouter_two_failures_raises_llm_invalid_response():
 
 
 @pytest.mark.anyio
-async def test_openrouter_timeout_raises_llm_timeout():
+async def test_gemini_timeout_raises_llm_timeout():
     mock_client = AsyncMock(spec=httpx.AsyncClient)
     mock_client.post.side_effect = httpx.ReadTimeout("Connection timed out")
 
-    config = LLMConfig(llm_api_key="sk-or-v1-test", llm_timeout_seconds=2.0)
-    service = OpenRouterLLMService(config=config, client=mock_client)
+    config = LLMConfig(gemini_api_key="test-gemini-key", llm_timeout_seconds=2.0)
+    service = GeminiLLMService(config=config, client=mock_client)
 
     items = [PantryItemInput(name="شیر", quantity=1.0, unit="l")]
     with pytest.raises(LLMTimeout, match="timed out"):
@@ -431,84 +454,164 @@ async def test_openrouter_timeout_raises_llm_timeout():
 
 
 @pytest.mark.anyio
-async def test_openrouter_auth_error_raises_llm_auth_error():
+async def test_gemini_400_raises_invalid_request_error():
     mock_client = AsyncMock(spec=httpx.AsyncClient)
     mock_client.post.return_value = httpx.Response(
-        status_code=401,
-        text='{"error": "Unauthorized"}',
-        request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"),
+        status_code=400,
+        json={"error": {"code": 400, "message": "Invalid argument"}},
+        request=httpx.Request("POST", "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"),
     )
 
-    config = LLMConfig(llm_api_key="invalid-key")
-    service = OpenRouterLLMService(config=config, client=mock_client)
-
-    items = [PantryItemInput(name="نان", quantity=1.0, unit="piece")]
-    with pytest.raises(LLMAuthenticationError):
-        await service.generate_recipes(items, "breakfast", 1)
+    service = GeminiLLMService(config=LLMConfig(gemini_api_key="test-key"), client=mock_client)
+    with pytest.raises(LLMInvalidRequestError):
+        await service.generate_recipes([PantryItemInput(name="نان", quantity=1.0, unit="piece")], "breakfast", 1)
 
 
 @pytest.mark.anyio
-async def test_openrouter_rate_limit_raises_llm_rate_limit_error():
+async def test_gemini_auth_errors_raise_llm_auth_error():
+    for code in (401, 403):
+        mock_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_client.post.return_value = httpx.Response(
+            status_code=code,
+            json={"error": {"code": code, "message": "API key invalid"}},
+            request=httpx.Request("POST", "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"),
+        )
+
+        service = GeminiLLMService(config=LLMConfig(gemini_api_key="invalid-key"), client=mock_client)
+        with pytest.raises(LLMAuthenticationError):
+            await service.generate_recipes([PantryItemInput(name="نان", quantity=1.0, unit="piece")], "breakfast", 1)
+
+
+@pytest.mark.anyio
+async def test_gemini_404_raises_model_not_found_error():
+    mock_client = AsyncMock(spec=httpx.AsyncClient)
+    mock_client.post.return_value = httpx.Response(
+        status_code=404,
+        json={"error": {"code": 404, "message": "Model not found"}},
+        request=httpx.Request("POST", "https://generativelanguage.googleapis.com/v1beta/models/unknown:generateContent"),
+    )
+
+    service = GeminiLLMService(
+        config=LLMConfig(gemini_api_key="test-key", gemini_model="unknown"),
+        client=mock_client,
+    )
+    with pytest.raises(LLMModelNotFoundError):
+        await service.generate_recipes([PantryItemInput(name="نان", quantity=1.0, unit="piece")], "breakfast", 1)
+
+
+@pytest.mark.anyio
+async def test_gemini_rate_limit_raises_llm_rate_limit_error():
     mock_client = AsyncMock(spec=httpx.AsyncClient)
     mock_client.post.return_value = httpx.Response(
         status_code=429,
-        text='{"error": "Rate limit exceeded"}',
-        request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"),
+        json={"error": {"code": 429, "message": "Resource exhausted"}},
+        request=httpx.Request("POST", "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"),
     )
 
-    config = LLMConfig(llm_api_key="test-key")
-    service = OpenRouterLLMService(config=config, client=mock_client)
-
-    items = [PantryItemInput(name="نان", quantity=1.0, unit="piece")]
+    service = GeminiLLMService(config=LLMConfig(gemini_api_key="test-key"), client=mock_client)
     with pytest.raises(LLMRateLimitError):
-        await service.generate_recipes(items, "breakfast", 1)
+        await service.generate_recipes([PantryItemInput(name="نان", quantity=1.0, unit="piece")], "breakfast", 1)
 
 
 @pytest.mark.anyio
-async def test_openrouter_provider_error_payload_handling():
+async def test_gemini_500_503_raise_provider_error():
+    for code in (500, 503):
+        mock_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_client.post.return_value = httpx.Response(
+            status_code=code,
+            text="Service Unavailable",
+            request=httpx.Request("POST", "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"),
+        )
+
+        service = GeminiLLMService(config=LLMConfig(gemini_api_key="test-key"), client=mock_client)
+        with pytest.raises(LLMProviderError):
+            await service.generate_recipes([PantryItemInput(name="نان", quantity=1.0, unit="piece")], "breakfast", 1)
+
+
+@pytest.mark.anyio
+async def test_gemini_empty_or_blocked_candidates_raise_invalid_response():
     mock_client = AsyncMock(spec=httpx.AsyncClient)
-    mock_client.post.return_value = httpx.Response(
-        status_code=500,
-        text="Internal Server Error",
-        request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"),
+    mock_client.post.return_value = make_mock_gemini_response("", extra_json={"candidates": []})
+
+    service = GeminiLLMService(config=LLMConfig(gemini_api_key="test-key"), client=mock_client)
+    with pytest.raises(LLMInvalidResponse, match="missing or empty candidates"):
+        await service.generate_recipes([PantryItemInput(name="نان", quantity=1.0, unit="piece")], "breakfast", 1)
+
+    mock_client.post.return_value = make_mock_gemini_response(
+        "",
+        extra_json={"promptFeedback": {"blockReason": "SAFETY"}},
     )
-
-    config = LLMConfig(llm_api_key="test-key")
-    service = OpenRouterLLMService(config=config, client=mock_client)
-
-    items = [PantryItemInput(name="نان", quantity=1.0, unit="piece")]
-    with pytest.raises(LLMProviderError):
-        await service.generate_recipes(items, "breakfast", 1)
+    with pytest.raises(LLMInvalidResponse, match="blocked"):
+        await service.generate_recipes([PantryItemInput(name="نان", quantity=1.0, unit="piece")], "breakfast", 1)
 
 
 @pytest.mark.anyio
-async def test_openrouter_empty_choices_raises_invalid_response():
+async def test_gemini_max_tokens_triggers_retry_and_never_accepts_truncated_json():
+    # Even if a partial JSON happens to look parseable, finishReason == "MAX_TOKENS" MUST trigger retry / fail
+    truncated_payload = {
+        "candidates": [
+            {
+                "content": {"parts": [{"text": SAMPLE_VALID_RECIPES_JSON[:120]}], "role": "model"},
+                "finishReason": "MAX_TOKENS",
+            }
+        ],
+        "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 8192},
+    }
     mock_client = AsyncMock(spec=httpx.AsyncClient)
-    mock_client.post.return_value = make_mock_openrouter_response("", extra_json={"id": "test", "choices": []})
+    mock_client.post.side_effect = [
+        make_mock_gemini_response("", extra_json=truncated_payload),
+        make_mock_gemini_response("", extra_json=truncated_payload),
+    ]
 
-    config = LLMConfig(llm_api_key="test-key")
-    service = OpenRouterLLMService(config=config, client=mock_client)
-
-    items = [PantryItemInput(name="نان", quantity=1.0, unit="piece")]
-    with pytest.raises(LLMInvalidResponse, match="missing or empty choices"):
-        await service.generate_recipes(items, "breakfast", 1)
+    service = GeminiLLMService(config=LLMConfig(gemini_api_key="test-key"), client=mock_client)
+    with pytest.raises(LLMInvalidResponse, match="MAX_TOKENS"):
+        await service.generate_recipes(
+            [PantryItemInput(name="تخم‌مرغ", quantity=4.0, unit="piece")],
+            "breakfast",
+            2,
+        )
+    assert mock_client.post.await_count == 2
 
 
 @pytest.mark.anyio
-async def test_openrouter_telemetry_logging():
+async def test_gemini_timeout_resets_internal_http_client():
+    service = GeminiLLMService(config=LLMConfig(gemini_api_key="test-key", llm_timeout_seconds=0.05))
+    first_client = service._get_client()
+
+    async def slow_post(*args, **kwargs):
+        raise httpx.ReadTimeout("Timed out")
+
+    with patch.object(first_client, "post", side_effect=slow_post):
+        with pytest.raises(LLMTimeout):
+            await service.generate_recipes(
+                [PantryItemInput(name="تخم‌مرغ", quantity=2.0, unit="piece")],
+                "breakfast",
+                1,
+            )
+
+    # Internal client must have been closed and cleared after timeout to avoid reuse of broken connections
+    assert first_client.is_closed
+    assert service._client is None
+    new_client = service._get_client()
+    assert new_client is not first_client
+    await service.close()
+
+
+@pytest.mark.anyio
+async def test_gemini_telemetry_logging_and_free_vs_paid_tier_pricing(monkeypatch):
     mock_client = AsyncMock(spec=httpx.AsyncClient)
-    mock_client.post.return_value = make_mock_openrouter_response(
+    mock_client.post.return_value = make_mock_gemini_response(
         SAMPLE_VALID_RECIPES_JSON, prompt_tokens=200, completion_tokens=500
     )
 
     config = LLMConfig(
-        llm_api_key="test-key",
-        llm_model="google/gemma-4-26b-a4b-it:free",
+        gemini_api_key="test-key",
+        gemini_model="gemini-3.5-flash-lite",
         llm_timeout_seconds=10.0,
     )
-    service = OpenRouterLLMService(config=config, client=mock_client)
+    service = GeminiLLMService(config=config, client=mock_client)
 
-    with patch("app.llm.openrouter_client.log_llm_telemetry") as mock_telemetry:
+    with patch("app.llm.gemini_client.log_llm_telemetry") as mock_telemetry:
         items = [
             PantryItemInput(name="تخم‌مرغ", quantity=6.0, unit="piece"),
             PantryItemInput(name="سبزی کوکو", quantity=300.0, unit="g"),
@@ -520,7 +623,61 @@ async def test_openrouter_telemetry_logging():
         call_kwargs = mock_telemetry.call_args.kwargs
         assert call_kwargs["user_id"] == 42
         assert call_kwargs["request_id"] == "req-123"
-        assert call_kwargs["model_name"] == "google/gemma-4-26b-a4b-it:free"
+        assert call_kwargs["model_name"] == "gemini-3.5-flash-lite"
         assert call_kwargs["input_tokens"] == 200
         assert call_kwargs["output_tokens"] == 500
         assert call_kwargs["status"] == "success"
+
+    # Verify Free Tier computes $0.00 whereas Paid Tier uses $0.30/$2.50 per 1M
+    monkeypatch.setenv("LLM_BILLING_TIER", "free")
+    free_data = log_llm_telemetry(
+        user_id=1, request_id="r1", model_name="gemini-3.5-flash-lite",
+        input_tokens=1_000_000, output_tokens=1_000_000, latency_ms=100.0, status="success",
+    )
+    assert free_data["estimated_cost_usd"] == 0.0
+
+    monkeypatch.setenv("LLM_BILLING_TIER", "paid")
+    paid_data = log_llm_telemetry(
+        user_id=1, request_id="r2", model_name="gemini-3.5-flash-lite",
+        input_tokens=1_000_000, output_tokens=1_000_000, latency_ms=100.0, status="success",
+    )
+    assert paid_data["estimated_cost_usd"] == 2.8
+
+
+@pytest.mark.anyio
+async def test_gemini_transient_connect_error_retries_once_and_recovers():
+    mock_client = AsyncMock(spec=httpx.AsyncClient)
+    mock_client.post.side_effect = [
+        httpx.ConnectError("Transient socket reset"),
+        make_mock_gemini_response(SAMPLE_VALID_RECIPES_JSON),
+    ]
+
+    service = GeminiLLMService(config=LLMConfig(gemini_api_key="test-key"), client=mock_client)
+    items = [
+        PantryItemInput(name="تخم‌مرغ", quantity=6.0, unit="piece"),
+        PantryItemInput(name="سبزی کوکو", quantity=300.0, unit="g"),
+        PantryItemInput(name="ماست", quantity=500.0, unit="g"),
+    ]
+    recipes = await service.generate_recipes(items, "dinner", 2)
+    assert len(recipes) == 3
+    assert mock_client.post.await_count == 2
+
+
+@pytest.mark.anyio
+async def test_gemini_403_location_block_maps_to_provider_error():
+    mock_client = AsyncMock(spec=httpx.AsyncClient)
+    mock_client.post.return_value = httpx.Response(
+        status_code=403,
+        json={
+            "error": {
+                "code": 403,
+                "status": "FAILED_PRECONDITION",
+                "message": "User location is not supported for the API use.",
+            }
+        },
+        request=httpx.Request("POST", "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"),
+    )
+
+    service = GeminiLLMService(config=LLMConfig(gemini_api_key="test-key"), client=mock_client)
+    with pytest.raises(LLMProviderError, match="VPN"):
+        await service.generate_recipes([PantryItemInput(name="نان", quantity=1.0, unit="piece")], "breakfast", 1)

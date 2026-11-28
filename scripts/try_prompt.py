@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Diagnostic script for manual prompt review against OpenRouter API.
+"""Diagnostic script for manual prompt review against Google AI Studio (Gemini API).
 
 Runs 16 diverse, representative sample pantries (sparse, large, near-expiry, vegetarian,
 English aliases, single large quantities, breakfast/lunch/dinner/snack, single/multi servings)
@@ -22,7 +22,7 @@ from pathlib import Path
 # Add project root to sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.llm.openrouter_client import OpenRouterLLMService
+from app.llm.gemini_client import GeminiLLMService
 from app.llm.config import get_llm_config
 from app.llm.fake import FakeLLMService
 from app.llm.interface import LLMService, MealType, PantryItemInput, Recipe
@@ -250,13 +250,13 @@ async def run_diagnostics(limit: int | None = None, use_fake: bool = False):
         print("\n🧪 Using FakeLLMService (offline deterministic mode)")
         service: LLMService = FakeLLMService()
     else:
-        if not config.llm_api_key or config.llm_api_key.startswith("your-"):
-            print("\n❌ Error: LLM_API_KEY is not configured in .env!")
-            print("To test against real OpenRouter API, set LLM_API_KEY in .env.")
+        if not config.gemini_api_key or config.gemini_api_key.startswith("your"):
+            print("\n❌ Error: GEMINI_API_KEY is not configured in .env!")
+            print("To test against real Google Gemini API, set GEMINI_API_KEY in .env.")
             print("Alternatively, pass --fake to run against FakeLLMService.")
             sys.exit(1)
-        print(f"\n🚀 Using real OpenRouter API (model: {config.llm_model})")
-        service = OpenRouterLLMService(config=config)
+        print(f"\n🚀 Using real Google Gemini API (model: {config.gemini_model})")
+        service = GeminiLLMService(config=config)
 
     scenarios = SAMPLE_SCENARIOS[:limit] if limit else SAMPLE_SCENARIOS
     print(f"Testing {len(scenarios)} sample pantry scenarios...\n" + "=" * 60)

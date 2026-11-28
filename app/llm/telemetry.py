@@ -4,15 +4,31 @@ import uuid
 
 logger = logging.getLogger("safreyar.llm.telemetry")
 
+# Official Google AI Studio Paid Tier reference rates for gemini-3.5-flash-lite (USD per 1M tokens)
+DEFAULT_GEMINI_PAID_INPUT_PRICE = 0.30
+DEFAULT_GEMINI_PAID_OUTPUT_PRICE = 2.50
+
 
 def get_model_pricing() -> tuple[float, float]:
-    """Returns (input_price_per_million, output_price_per_million) in USD."""
+    """Returns (input_price_per_million, output_price_per_million) in USD.
+
+    Defaults to ($0.00, $0.00) when LLM_BILLING_TIER is 'free' (Google AI Studio Free Tier),
+    preventing phantom cost reporting on free-tier usage.
+    """
+    billing_tier = os.getenv("LLM_BILLING_TIER", "free").strip().lower()
+    if billing_tier != "paid":
+        return 0.0, 0.0
+
     try:
-        input_price = float(os.getenv("LLM_PRICE_INPUT_PER_MILLION", "3.0"))
-        output_price = float(os.getenv("LLM_PRICE_OUTPUT_PER_MILLION", "15.0"))
+        input_price = float(
+            os.getenv("LLM_PRICE_INPUT_PER_MILLION", str(DEFAULT_GEMINI_PAID_INPUT_PRICE))
+        )
+        output_price = float(
+            os.getenv("LLM_PRICE_OUTPUT_PER_MILLION", str(DEFAULT_GEMINI_PAID_OUTPUT_PRICE))
+        )
         return input_price, output_price
     except (ValueError, TypeError):
-        return 3.0, 15.0
+        return DEFAULT_GEMINI_PAID_INPUT_PRICE, DEFAULT_GEMINI_PAID_OUTPUT_PRICE
 
 
 def log_llm_telemetry(

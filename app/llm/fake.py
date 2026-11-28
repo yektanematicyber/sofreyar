@@ -800,7 +800,7 @@ class FakeLLMService(LLMService):
     """Deterministic fake LLM service returning 1 to 3 meal-type-accurate Persian recipes.
 
     Uses the exact same shared backend validator (`validate_and_normalize_recipes`)
-    as OpenRouterLLMService to guarantee pantry overlap, quantity checks,
+    as GeminiLLMService to guarantee pantry overlap, quantity checks,
     meal-type boundaries, and detailed instructions without fabricating artificial dishes.
     """
 

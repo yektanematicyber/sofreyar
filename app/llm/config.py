@@ -1,20 +1,20 @@
-import os
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class LLMConfig(BaseSettings):
-    """Configuration settings for LLM Core."""
+    """Configuration settings for LLM Core (Fake offline mode or Google Gemini API)."""
 
     llm_mode: str = Field(default="fake", description="Mode: 'fake' or 'real'")
-    llm_api_key: str = Field(default="", description="OpenRouter API key")
-    llm_model: str = Field(
-        default="google/gemma-4-26b-a4b-it:free",
-        description="OpenRouter model identifier",
+    llm_provider: str = Field(default="google", description="Real LLM provider: 'google'")
+    gemini_api_key: str = Field(default="", description="Google AI Studio Gemini API key")
+    gemini_model: str = Field(
+        default="gemini-3.5-flash-lite",
+        description="Google Gemini model identifier",
     )
-    llm_base_url: str = Field(
-        default="https://openrouter.ai/api/v1",
-        description="OpenRouter base URL (OpenAI-compatible)",
+    gemini_base_url: str = Field(
+        default="https://generativelanguage.googleapis.com/v1beta",
+        description="Google Gemini REST API base URL",
     )
     llm_timeout_seconds: float = Field(
         default=60.0,
@@ -29,5 +29,5 @@ class LLMConfig(BaseSettings):
 
 
 def get_llm_config() -> LLMConfig:
-    """Returns singleton-like configuration instance."""
+    """Returns configuration instance loaded from .env / environment variables."""
     return LLMConfig()

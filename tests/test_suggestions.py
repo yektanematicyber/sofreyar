@@ -405,7 +405,7 @@ def test_suggestions_llm_provider_error_mapped_to_502(client, db_session, monkey
     add_pantry_item(db_session, user_id, ing.id, quantity=100.0, unit="ml")
 
     mock_llm = AsyncMock()
-    mock_llm.generate_recipes.side_effect = RuntimeError("OpenRouter connection failed")
+    mock_llm.generate_recipes.side_effect = RuntimeError("Gemini connection failed")
 
     monkeypatch.setattr("app.routers.suggestions.get_llm_service", lambda: mock_llm)
 
@@ -428,14 +428,14 @@ def test_recipe_cache_model_change_invalidates_cache(db_session):
     item = PantryItem(id=1, user_id=1, ingredient_id=ing.id, quantity=1.0, unit="piece", expiry_date=today)
     item.ingredient = ing
 
-    hash_gemma = compute_recipe_cache_hash(
-        user_id=1, meal_type="breakfast", servings=2, pantry_items=[item], model_name="google/gemma-4-26b-a4b-it:free", prompt_version="v1"
+    hash_lite = compute_recipe_cache_hash(
+        user_id=1, meal_type="breakfast", servings=2, pantry_items=[item], model_name="gemini-3.5-flash-lite", prompt_version="v3"
     )
-    hash_llama = compute_recipe_cache_hash(
-        user_id=1, meal_type="breakfast", servings=2, pantry_items=[item], model_name="meta-llama/llama-3.3-70b-instruct:free", prompt_version="v1"
+    hash_flash = compute_recipe_cache_hash(
+        user_id=1, meal_type="breakfast", servings=2, pantry_items=[item], model_name="gemini-3.8-flash", prompt_version="v3"
     )
 
-    assert hash_gemma != hash_llama
+    assert hash_lite != hash_flash
 
 
 def test_recipe_cache_prompt_version_change_invalidates_cache(db_session):
@@ -445,14 +445,14 @@ def test_recipe_cache_prompt_version_change_invalidates_cache(db_session):
     item = PantryItem(id=1, user_id=1, ingredient_id=ing.id, quantity=100.0, unit="g")
     item.ingredient = ing
 
-    hash_v1 = compute_recipe_cache_hash(
-        user_id=1, meal_type="breakfast", servings=2, pantry_items=[item], model_name="google/gemma-4-26b-a4b-it:free", prompt_version="v1"
-    )
     hash_v2 = compute_recipe_cache_hash(
-        user_id=1, meal_type="breakfast", servings=2, pantry_items=[item], model_name="google/gemma-4-26b-a4b-it:free", prompt_version="v2"
+        user_id=1, meal_type="breakfast", servings=2, pantry_items=[item], model_name="gemini-3.5-flash-lite", prompt_version="v2"
+    )
+    hash_v3 = compute_recipe_cache_hash(
+        user_id=1, meal_type="breakfast", servings=2, pantry_items=[item], model_name="gemini-3.5-flash-lite", prompt_version="v3"
     )
 
-    assert hash_v1 != hash_v2
+    assert hash_v2 != hash_v3
 
 
 def test_redis_url_sanitization():
@@ -650,12 +650,12 @@ def test_fewer_than_three_valid_recipes_cached_and_served(client, db_session):
     assert [r["id"] for r in data1] == [r["id"] for r in data2]
 
 
-def test_suggestions_identical_validation_in_fake_and_openrouter_modes(client, db_session, monkeypatch):
+def test_suggestions_identical_validation_in_fake_and_gemini_modes(client, db_session, monkeypatch):
     import json
     import httpx
     from unittest.mock import AsyncMock
     from app.llm.config import LLMConfig
-    from app.llm.openrouter_client import OpenRouterLLMService
+    from app.llm.gemini_client import GeminiLLMService
 
     headers_fake, user_fake = create_user_and_token(client, email="parity_fake@example.com")
     headers_real, user_real = create_user_and_token(client, email="parity_real@example.com")
@@ -668,7 +668,7 @@ def test_suggestions_identical_validation_in_fake_and_openrouter_modes(client, d
     assert res_fake.status_code == 200
     fake_recipes = res_fake.json()
 
-    # OpenRouter mode mocked to return same dishes but with FALSE pantry claims (uses=[], in_pantry=False)
+    # Gemini mode mocked to return same dishes but with FALSE pantry claims (uses=[], in_pantry=False)
     mock_payload_recipes = [
         {
             "title": r["title"],
@@ -689,14 +689,18 @@ def test_suggestions_identical_validation_in_fake_and_openrouter_modes(client, d
     mock_http.post.return_value = httpx.Response(
         status_code=200,
         json={
-            "id": "parity-1",
-            "choices": [{"message": {"role": "assistant", "content": json.dumps(mock_payload_recipes)}}],
-            "usage": {"prompt_tokens": 100, "completion_tokens": 200},
+            "candidates": [
+                {
+                    "content": {"parts": [{"text": json.dumps(mock_payload_recipes)}], "role": "model"},
+                    "finishReason": "STOP",
+                }
+            ],
+            "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 200},
         },
-        request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"),
+        request=httpx.Request("POST", "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"),
     )
-    openrouter_svc = OpenRouterLLMService(config=LLMConfig(llm_api_key="test"), client=mock_http)
-    monkeypatch.setattr("app.routers.suggestions.get_llm_service", lambda: openrouter_svc)
+    gemini_svc = GeminiLLMService(config=LLMConfig(gemini_api_key="test-key"), client=mock_http)
+    monkeypatch.setattr("app.routers.suggestions.get_llm_service", lambda: gemini_svc)
 
     res_real = client.post("/suggestions", headers=headers_real, json={"meal_type": "breakfast", "servings": 2})
     assert res_real.status_code == 200
@@ -708,3 +712,36 @@ def test_suggestions_identical_validation_in_fake_and_openrouter_modes(client, d
         assert r_real["uses"] == r_fake["uses"]
         assert r_real["missing"] == r_fake["missing"]
         assert r_real["ingredients"] == r_fake["ingredients"]
+
+
+def test_suggestions_gemini_provider_error_mappings(client, db_session, monkeypatch):
+    import httpx
+    from unittest.mock import AsyncMock
+    from app.llm.config import LLMConfig
+    from app.llm.gemini_client import GeminiLLMService
+
+    headers, user_id = create_user_and_token(client, email="gemini_errors@example.com")
+    ing = seed_ingredient(db_session, name="تخم‌مرغ")
+    add_pantry_item(db_session, user_id, ing.id, quantity=4.0, unit="piece")
+
+    for status_code, expected_text in [
+        (400, "ساختار درخواست"),
+        (401, "احراز هویت"),
+        (404, "در دسترس نیست"),
+        (429, "سقف مصرف"),
+    ]:
+        mock_http = AsyncMock(spec=httpx.AsyncClient)
+        mock_http.post.return_value = httpx.Response(
+            status_code=status_code,
+            json={"error": {"code": status_code}},
+            request=httpx.Request("POST", "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"),
+        )
+        gemini_svc = GeminiLLMService(config=LLMConfig(gemini_api_key="secret-never-exposed"), client=mock_http)
+        monkeypatch.setattr("app.routers.suggestions.get_llm_service", lambda: gemini_svc)
+
+        res = client.post("/suggestions", headers=headers, json={"meal_type": "breakfast", "servings": 2})
+        assert res.status_code == 502
+        data = res.json()
+        assert data["error_code"] == "LLM_PROVIDER_ERROR"
+        assert expected_text in data["detail"]
+        assert "secret-never-exposed" not in data["detail"]
