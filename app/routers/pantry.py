@@ -13,6 +13,13 @@ from app.schemas.pantry_item import (
     PantryItemUpdate,
 )
 
+from fastapi import UploadFile, File
+
+from app.services.expiry_ocr import extract_expiry_date
+import logging
+
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/pantry", tags=["Pantry"])
 
 
@@ -107,3 +114,67 @@ def delete_item(
     item = get_user_item(item_id, db, current_user.id)
     db.delete(item)
     db.commit()
+
+
+
+@router.post("/{item_id}/scan-expiry")
+def scan_expiry_date(
+    item_id: int,
+    image: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    # بررسی اینکه ماده غذایی متعلق به همین کاربر باشد
+    item = get_user_item(item_id, db, current_user.id)
+
+    # بررسی نوع فایل
+    allowed_types = {
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+    }
+
+    if image.content_type not in allowed_types:
+        raise HTTPException(
+            status_code=400,
+            detail="Only JPG, PNG and WEBP images are allowed",
+        )
+
+    # خواندن تصویر
+    image_bytes = image.file.read()
+
+    # محدودیت حجم تصویر: 5 مگابایت
+    if not image_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail="Image is empty",
+        )
+
+    if len(image_bytes) > 5 * 1024 * 1024:
+        raise HTTPException(
+            status_code=413,
+            detail="Image size must be less than 5 MB",
+        )
+
+    try:
+        result = extract_expiry_date(image_bytes)
+
+    except Exception:
+        import traceback
+
+        print("\n========== OCR ERROR ==========")
+        traceback.print_exc()
+        ("================================\n")
+
+        raise
+
+    return {
+        "item_id": item.id,
+        "ingredient_name": item.ingredient.name,
+        "recognized_text": result["recognized_text"],
+        "date_candidates": result["date_candidates"],
+        "expiry_date": result["expiry_date"],
+        "message": (
+            "Please review the extracted expiry date and confirm it manually."
+        ),
+    }
