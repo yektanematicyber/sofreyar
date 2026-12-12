@@ -4,6 +4,7 @@ from sqlalchemy import Date, DateTime, Float, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
+from app.models.ingredient import Ingredient
 
 
 def utc_now_naive() -> datetime:

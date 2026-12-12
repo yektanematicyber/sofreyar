@@ -11,6 +11,7 @@ from app.database import Base, engine
 from app import models
 from app.exceptions import AppException
 from app.routers import auth, ingredients, pantry, recipes, suggestions
+from app.routers.shopping import router as shopping_router
 
 logger = logging.getLogger("safreyar.api")
 
@@ -92,7 +93,7 @@ app.include_router(ingredients.router)
 app.include_router(pantry.router)
 app.include_router(suggestions.router)
 app.include_router(recipes.router)
-
+app.include_router(shopping_router)
 
 @app.get("/")
 def home():
