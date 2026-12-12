@@ -1,17 +1,30 @@
-
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Query, status
 from fastapi.responses import Response
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import get_current_user
-from app.exceptions import DatabaseException
-from app.models import Recipe, User
-from app.services.recipe_pdf import generate_recipe_pdf
-
+from app.exceptions import AppException
+from app.models import User
+from app.schemas.shopping_list import (
+    DeleteCheckedResponse,
+    FromRecipeRequest,
+    FromRecipeResponse,
+    ShoppingItemCreate,
+    ShoppingItemOut,
+    ShoppingItemUpdate,
+)
+from app.services.shopping_pdf import generate_shopping_pdf
+from app.services.shopping_service import (
+    add_missing_from_recipe,
+    create_shopping_item,
+    delete_checked_items,
+    delete_shopping_item,
+    list_shopping_items,
+    update_shopping_item,
+)
 
 logger = logging.getLogger("safreyar.shopping")
 
@@ -21,61 +34,97 @@ router = APIRouter(
 )
 
 
-@router.get("/{recipe_id}/pdf")
-def download_recipe_pdf(
-    recipe_id: int,
+@router.get("", response_model=list[ShoppingItemOut], status_code=status.HTTP_200_OK)
+def get_shopping_list(
+    include_checked: bool = Query(default=True),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Download the complete saved recipe as a PDF."""
+    """Lists the current user's shopping items (unchecked first, then checked, then created_at)."""
+    return list_shopping_items(db, current_user.id, include_checked=include_checked)
 
+
+@router.post("", response_model=ShoppingItemOut, status_code=status.HTTP_201_CREATED)
+def add_shopping_item(
+    data: ShoppingItemCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Adds a new item to the current user's shopping list."""
+    return create_shopping_item(db, current_user.id, data)
+
+
+@router.post("/from-recipe", response_model=FromRecipeResponse, status_code=status.HTTP_200_OK)
+def add_from_recipe(
+    data: FromRecipeRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Adds missing ingredients from a saved recipe owned by the current user."""
+    added, skipped = add_missing_from_recipe(db, current_user.id, data.recipe_id)
+    return FromRecipeResponse(added=added, skipped=skipped)
+
+
+@router.get("/pdf")
+def download_shopping_list_pdf(
+    include_checked: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Downloads the current user's shopping list as a Persian RTL PDF."""
+    items = list_shopping_items(db, current_user.id, include_checked=include_checked)
     try:
-        recipe = db.query(Recipe).filter(
-            Recipe.id == recipe_id,
-            Recipe.user_id == current_user.id,
-        ).first()
-
-    except SQLAlchemyError as err:
-        logger.exception(
-            "Database error while fetching recipe_id=%d: %s",
-            recipe_id,
-            err,
-        )
-        raise DatabaseException() from err
-
-    if recipe is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Recipe not found",
-        )
-
-    try:
-        pdf_content = generate_recipe_pdf(recipe)
-
-    except FileNotFoundError:
+        pdf_content = generate_shopping_pdf(items)
+    except FileNotFoundError as err:
         logger.exception("PDF font file is missing")
-        raise HTTPException(
-            status_code=500,
-            detail="PDF font file is missing",
-        )
-
+        raise AppException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="فایل فونت PDF یافت نشد.",
+            error_code="PDF_FONT_MISSING",
+        ) from err
     except Exception as err:
-        logger.exception(
-            "Failed to generate PDF for recipe_id=%d: %s",
-            recipe_id,
-            err,
-        )
-        raise HTTPException(
-            status_code=500,
-            detail="Could not generate recipe PDF",
-        )
+        logger.exception("Failed to generate shopping list PDF: %s", err)
+        raise AppException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="تولید فایل PDF لیست خرید با خطا مواجه شد.",
+            error_code="PDF_GENERATION_FAILED",
+        ) from err
 
     return Response(
         content=pdf_content,
         media_type="application/pdf",
         headers={
-            "Content-Disposition": (
-                f'attachment; filename="recipe-{recipe.id}.pdf"'
-            )
+            "Content-Disposition": 'attachment; filename="shopping-list.pdf"'
         },
     )
+
+
+@router.delete("/checked", response_model=DeleteCheckedResponse, status_code=status.HTTP_200_OK)
+def clear_checked_items(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Deletes all checked items from the current user's shopping list."""
+    deleted = delete_checked_items(db, current_user.id)
+    return DeleteCheckedResponse(deleted=deleted)
+
+
+@router.patch("/{item_id}", response_model=ShoppingItemOut, status_code=status.HTTP_200_OK)
+def patch_shopping_item(
+    item_id: int,
+    data: ShoppingItemUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Updates an existing shopping list item owned by the current user."""
+    return update_shopping_item(db, current_user.id, item_id, data)
+
+
+@router.delete("/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_shopping_item(
+    item_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Deletes a single shopping list item owned by the current user."""
+    delete_shopping_item(db, current_user.id, item_id)

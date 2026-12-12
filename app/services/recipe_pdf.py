@@ -4,6 +4,8 @@ from pathlib import Path
 
 from fpdf import FPDF
 
+from app.services.shopping_pdf import configure_persian_pdf_shaping
+
 
 FONT_PATH = (
     Path(__file__).resolve().parents[1]
@@ -48,7 +50,7 @@ def generate_recipe_pdf(recipe) -> bytes:
         fname=str(FONT_PATH),
     )
 
-    pdf.set_text_shaping(True)
+    configure_persian_pdf_shaping(pdf)
 
     # Document title
     pdf.set_font("Vazir", size=18)
@@ -87,10 +89,12 @@ def generate_recipe_pdf(recipe) -> bytes:
 
     # General information
     pdf.set_font("Vazir", size=11)
+    difficulty_labels = {"easy": "آسان", "medium": "متوسط", "hard": "سخت"}
+    difficulty_fa = difficulty_labels.get(str(recipe.difficulty).lower(), recipe.difficulty)
 
     information = [
         f"زمان پخت: {recipe.cooking_time} دقیقه",
-        f"درجه سختی: {recipe.difficulty}",
+        f"درجه سختی: {difficulty_fa}",
         f"تعداد وعده: {recipe.servings}",
     ]
 
@@ -169,11 +173,20 @@ def generate_recipe_pdf(recipe) -> bytes:
 
         pdf.set_font("Vazir", size=11)
 
+        nutrition_labels = {
+            "calories": "کالری",
+            "protein_g": "پروتئین (گرم)",
+            "fiber_g": "فیبر (گرم)",
+            "carbs_g": "کربوهیدرات (گرم)",
+            "fat_g": "چربی (گرم)",
+        }
+
         for key, value in recipe.nutrition.items():
+            label = nutrition_labels.get(key, key)
             pdf.multi_cell(
                 w=PAGE_WIDTH,
                 h=9,
-                text=f"{key}: {value}",
+                text=f"{label}: {value}",
                 align="R",
             )
 

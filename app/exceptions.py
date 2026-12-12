@@ -84,6 +84,33 @@ class RecipeNotFoundException(AppException):
         )
 
 
+class ShoppingItemExistsException(AppException):
+    def __init__(self, detail: str = "این مورد از قبل در لیست خرید شما وجود دارد."):
+        super().__init__(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=detail,
+            error_code="SHOPPING_ITEM_EXISTS",
+        )
+
+
+class ShoppingItemNotFoundException(AppException):
+    def __init__(self, detail: str = "آیتم مورد نظر در لیست خرید یافت نشد."):
+        super().__init__(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=detail,
+            error_code="SHOPPING_ITEM_NOT_FOUND",
+        )
+
+
+class NotificationNotFoundException(AppException):
+    def __init__(self, detail: str = "اعلان مورد نظر یافت نشد."):
+        super().__init__(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=detail,
+            error_code="NOTIFICATION_NOT_FOUND",
+        )
+
+
 class DatabaseException(AppException):
     def __init__(self, detail: str = "خطای داخلی در پایگاه داده رخ داده است."):
         super().__init__(

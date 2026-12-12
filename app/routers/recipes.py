@@ -1,14 +1,17 @@
 import logging
 
 from fastapi import APIRouter, Depends, status
+from fastapi.responses import Response
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import get_current_user
-from app.exceptions import DatabaseException, RecipeNotFoundException
+from app.exceptions import AppException, DatabaseException, RecipeNotFoundException
 from app.models import Recipe, User
 from app.schemas.recipe import RecipeOut
+from app.services.recipe_pdf import generate_recipe_pdf
 
 logger = logging.getLogger("safreyar.recipes")
 
@@ -35,12 +38,68 @@ def get_recipe_by_id(
       - Zero LLM calls on retrieval.
     """
     try:
-        recipe = db.get(Recipe, recipe_id)
+        recipe = db.scalar(
+            select(Recipe).where(
+                Recipe.id == recipe_id,
+                Recipe.user_id == current_user.id,
+            )
+        )
     except SQLAlchemyError as err:
         logger.exception("Database error while fetching recipe_id=%d: %s", recipe_id, err)
         raise DatabaseException() from err
 
-    if recipe is None or recipe.user_id != current_user.id:
+    if recipe is None:
         raise RecipeNotFoundException()
 
     return recipe
+
+
+@router.get(
+    "/{recipe_id}/pdf",
+    status_code=status.HTTP_200_OK,
+    summary="Download saved recipe as PDF",
+)
+def download_recipe_pdf(
+    recipe_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Downloads the complete saved recipe as a Persian RTL PDF."""
+    try:
+        recipe = db.scalar(
+            select(Recipe).where(
+                Recipe.id == recipe_id,
+                Recipe.user_id == current_user.id,
+            )
+        )
+    except SQLAlchemyError as err:
+        logger.exception("Database error while fetching recipe_id=%d: %s", recipe_id, err)
+        raise DatabaseException() from err
+
+    if recipe is None:
+        raise RecipeNotFoundException()
+
+    try:
+        pdf_content = generate_recipe_pdf(recipe)
+    except FileNotFoundError as err:
+        logger.exception("PDF font file is missing")
+        raise AppException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="فایل فونت PDF یافت نشد.",
+            error_code="PDF_FONT_MISSING",
+        ) from err
+    except Exception as err:
+        logger.exception("Failed to generate PDF for recipe_id=%d: %s", recipe_id, err)
+        raise AppException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="تولید فایل PDF دستور پخت با خطا مواجه شد.",
+            error_code="PDF_GENERATION_FAILED",
+        ) from err
+
+    return Response(
+        content=pdf_content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="recipe-{recipe.id}.pdf"'
+        },
+    )

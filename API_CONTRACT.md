@@ -430,9 +430,190 @@ This module provides AI-driven Persian recipe generation based on the authentica
 - `401 Unauthorized`: Missing or invalid Bearer token.
 - `404 Not Found`: Recipe with given ID does not exist or belongs to another user (`RECIPE_NOT_FOUND`).
 
+### 4.3 Export Saved Recipe PDF
+
+**Endpoint:** `GET /recipes/{id}/pdf`  
+**Authentication:** Required (`Authorization: Bearer <token>`)
+
+**Success Response:** `200 OK` (`application/pdf`)  
+Returns a Persian RTL PDF download (`recipe-{id}.pdf`) containing the recipe title, summary, cooking details, ingredients, steps, and nutrition summary.
+
+**Possible Errors:**
+- `401 Unauthorized`: Missing or invalid Bearer token.
+- `404 Not Found`: Recipe does not exist or belongs to another user (`RECIPE_NOT_FOUND`).
+
 ---
 
-## 5. Common API Rules
+## 5. Shopping List
+
+All shopping list endpoints use the `/shopping-list` prefix, require JWT authentication, and only access the current user's rows.
+
+### 5.1 Item Shape
+
+```json
+{
+  "id": 1,
+  "name": "گوجه فرنگی",
+  "quantity": 2.0,
+  "unit": "kg",
+  "is_checked": false,
+  "source_recipe_id": null,
+  "created_at": "2026-12-12T10:00:00",
+  "updated_at": "2026-12-12T10:00:00"
+}
+```
+
+- `quantity` and `unit` may both be `null`, or both provided (`unit` must be one of `g`, `kg`, `ml`, `l`, `piece`; `quantity > 0`).
+- Duplicate detection uses a shared Persian/Arabic/ZWNJ/whitespace normalizer (`"گوجه فرنگی"` and `"گوجه‌فرنگی"` map to the same normalized key).
+- Items are returned unchecked first, then checked, ordered by `created_at`.
+
+### 5.2 List Shopping Items
+
+**Endpoint:** `GET /shopping-list`  
+**Query Parameters:**
+- `include_checked`: `true` (default) or `false`.
+
+**Success Response:** `200 OK` — Array of shopping items.
+
+### 5.3 Add Shopping Item
+
+**Endpoint:** `POST /shopping-list`
+
+**Request Body:**
+
+```json
+{
+  "name": "گوجه فرنگی",
+  "quantity": 2,
+  "unit": "kg"
+}
+```
+
+**Success Response:** `201 Created` — The created item.  
+**Possible Errors:**
+- `401 Unauthorized`: Missing or invalid token.
+- `409 Conflict`: `SHOPPING_ITEM_EXISTS`.
+- `422 Unprocessable Entity`: `INVALID_REQUEST` (invalid name, unit, or mismatched `quantity`/`unit`).
+
+### 5.4 Update Shopping Item
+
+**Endpoint:** `PATCH /shopping-list/{id}`
+
+**Request Body:** Any subset of `{name?, quantity?, unit?, is_checked?}`.
+
+**Success Response:** `200 OK` — The updated item.  
+**Possible Errors:**
+- `401 Unauthorized`: Missing or invalid token.
+- `404 Not Found`: `SHOPPING_ITEM_NOT_FOUND`.
+- `409 Conflict`: `SHOPPING_ITEM_EXISTS` (if renamed to an existing normalized name).
+- `422 Unprocessable Entity`: `INVALID_REQUEST`.
+
+### 5.5 Delete Shopping Item
+
+**Endpoint:** `DELETE /shopping-list/{id}`
+
+**Success Response:** `204 No Content`  
+**Possible Errors:** `401`, `404` (`SHOPPING_ITEM_NOT_FOUND`).
+
+### 5.6 Delete Checked Items
+
+**Endpoint:** `DELETE /shopping-list/checked`
+
+**Success Response:** `200 OK`
+
+```json
+{
+  "deleted": 3
+}
+```
+
+### 5.7 Add Missing Ingredients from Recipe
+
+**Endpoint:** `POST /shopping-list/from-recipe`
+
+**Request Body:**
+
+```json
+{
+  "recipe_id": 12
+}
+```
+
+**Success Response:** `200 OK`
+
+```json
+{
+  "added": [],
+  "skipped": ["گوجه فرنگی"]
+}
+```
+
+- Uses the stored `missing` list from the saved recipe (no LLM call).
+- Items already present (by normalized name) are returned in `skipped`; new items are inserted atomically with `source_recipe_id`.
+- **Possible Errors:** `401`, `404` (`RECIPE_NOT_FOUND`).
+
+### 5.8 Export Shopping List PDF
+
+**Endpoint:** `GET /shopping-list/pdf`  
+**Query Parameters:**
+- `include_checked`: `false` (default) or `true`.
+
+**Success Response:** `200 OK` (`application/pdf`) — Persian RTL PDF (`shopping-list.pdf`).
+
+---
+
+## 6. Notifications
+
+All notification endpoints require JWT authentication.
+
+### 6.1 List Notifications
+
+**Endpoint:** `GET /notifications`  
+**Query Parameters:**
+- `unread_only`: `false` (default) or `true`.
+
+**Success Response:** `200 OK`
+
+```json
+{
+  "unread_count": 1,
+  "items": [
+    {
+      "id": 1,
+      "title": "هشدار انقضای فردا",
+      "message": "مواد غذایی زیر ۱ روز دیگر منقضی می‌شوند: شیر، ماست",
+      "notification_type": "expiry_1_day",
+      "item_ids": [4, 7],
+      "reference_date": "2026-12-12",
+      "is_read": false,
+      "created_at": "2026-12-12T09:00:00"
+    }
+  ]
+}
+```
+
+### 6.2 Mark Notification as Read
+
+**Endpoint:** `PATCH /notifications/{id}/read`
+
+**Success Response:** `200 OK` — Updated notification object.  
+**Possible Errors:** `401`, `404` (`NOTIFICATION_NOT_FOUND`).
+
+### 6.3 Mark All Notifications as Read
+
+**Endpoint:** `POST /notifications/read-all`
+
+**Success Response:** `200 OK`
+
+```json
+{
+  "updated": 2
+}
+```
+
+---
+
+## 7. Common API Rules
 
 - Content type for JSON requests: `application/json`.
 - Protected endpoints require a valid JWT access token.
@@ -451,7 +632,7 @@ This module provides AI-driven Persian recipe generation based on the authentica
 
 ---
 
-## 6. Development Environment
+## 8. Development Environment
 
 ### Local Backend
 
@@ -499,13 +680,11 @@ The backend must be reachable from the emulator, and Android development builds 
 
 ---
 
-## 7. Future Planned Features
+## 9. Future Planned Features
 
 The following features are planned for future sprints:
 
 - Nutrition goal tracking & historical analytics.
 - Daily and weekly meal schedule planning.
-- Automated grocery shopping list generation.
-- Daily push notifications for items nearing expiration ($\le 3$ days).
-- Receipt & ingredient packaging barcode/OCR scanner.
+- Push notification device registration (FCM) & user alert preferences.
 - Semantic ingredient substitution engine (e.g. Greek yogurt for sour cream).
