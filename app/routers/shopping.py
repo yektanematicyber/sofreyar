@@ -67,11 +67,11 @@ def add_from_recipe(
 
 @router.get("/pdf")
 def download_shopping_list_pdf(
-    include_checked: bool = Query(default=False),
+    include_checked: bool = Query(default=True),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Downloads the current user's shopping list as a Persian RTL PDF."""
+    """Downloads the current user's shopping list (matching GET /shopping-list) as a Persian RTL PDF."""
     items = list_shopping_items(db, current_user.id, include_checked=include_checked)
     try:
         pdf_content = generate_shopping_pdf(items)
@@ -94,7 +94,9 @@ def download_shopping_list_pdf(
         content=pdf_content,
         media_type="application/pdf",
         headers={
-            "Content-Disposition": 'attachment; filename="shopping-list.pdf"'
+            "Content-Disposition": 'attachment; filename="shopping-list.pdf"',
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
         },
     )
 

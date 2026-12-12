@@ -556,7 +556,7 @@ All shopping list endpoints use the `/shopping-list` prefix, require JWT authent
 
 **Endpoint:** `GET /shopping-list/pdf`  
 **Query Parameters:**
-- `include_checked`: `false` (default) or `true`.
+- `include_checked`: `true` (default, matches `GET /shopping-list`) or `false`.
 
 **Success Response:** `200 OK` (`application/pdf`) — Persian RTL PDF (`shopping-list.pdf`).
 

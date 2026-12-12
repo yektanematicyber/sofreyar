@@ -279,19 +279,46 @@ def test_deleting_recipe_sets_source_recipe_id_to_null(client, db_session):
     assert item.source_recipe_id is None
 
 
-def test_shopping_list_and_recipe_pdf_exports(client, db_session):
+def test_shopping_list_and_recipe_pdf_exports(client, db_session, caplog):
     headers1, user1_id = create_user_and_headers(client, "shop_pdf1@example.com")
     headers2, _ = create_user_and_headers(client, "shop_pdf2@example.com")
 
-    client.post(
+    milk = client.post(
+        "/shopping-list",
+        headers=headers1,
+        json={"name": "شیر", "quantity": 1, "unit": "l"},
+    ).json()
+    tomato = client.post(
         "/shopping-list",
         headers=headers1,
         json={"name": "گوجه فرنگی", "quantity": 2, "unit": "kg"},
+    ).json()
+    bread = client.post(
+        "/shopping-list",
+        headers=headers1,
+        json={"name": "نان سنگک"},
+    ).json()
+    client.patch(
+        f"/shopping-list/{tomato['id']}",
+        headers=headers1,
+        json={"is_checked": True},
     )
+
+    # GET /shopping-list/pdf must reflect the exact items from GET /shopping-list
+    list_items = client.get("/shopping-list", headers=headers1).json()
+    assert len(list_items) == 3
+
     shop_pdf = client.get("/shopping-list/pdf", headers=headers1)
     assert shop_pdf.status_code == 200
     assert shop_pdf.headers["content-type"] == "application/pdf"
+    assert "no-store" in shop_pdf.headers.get("cache-control", "")
     assert shop_pdf.content.startswith(b"%PDF-")
+    assert "missing the following glyphs" not in caplog.text
+
+    # Unchecked-only export must differ when checked items exist
+    unchecked_pdf = client.get("/shopping-list/pdf?include_checked=false", headers=headers1)
+    assert unchecked_pdf.status_code == 200
+    assert unchecked_pdf.content != shop_pdf.content
 
     recipe = seed_recipe(db_session, user1_id)
     rec_pdf = client.get(f"/recipes/{recipe.id}/pdf", headers=headers1)

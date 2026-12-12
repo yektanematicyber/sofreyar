@@ -27,12 +27,44 @@ def configure_persian_pdf_shaping(pdf: FPDF) -> None:
         )
 
 
+UNIT_LABELS: dict[str, str] = {
+    "g": "گرم",
+    "kg": "کیلوگرم",
+    "ml": "میلی‌لیتر",
+    "l": "لیتر",
+    "piece": "عدد",
+}
+
+
 def _format_quantity(quantity: Any, unit: str | None) -> str:
     if quantity is None:
         return ""
     qty_num = float(quantity)
     qty_str = f"{qty_num:g}"
-    return f"{qty_str} {unit}".strip() if unit else qty_str
+    if not unit:
+        return qty_str
+    unit_label = UNIT_LABELS.get(unit.strip().lower(), unit)
+    return f"{qty_str} {unit_label}".strip()
+
+
+def format_shopping_item_line(index: int, item: Any) -> str:
+    """Formats a single shopping item line using glyphs supported by Vazir-FD-WOL."""
+    name = item.get("name") if isinstance(item, dict) else item.name
+    quantity = item.get("quantity") if isinstance(item, dict) else item.quantity
+    unit = item.get("unit") if isinstance(item, dict) else item.unit
+    is_checked = (
+        bool(item.get("is_checked", False))
+        if isinstance(item, dict)
+        else bool(item.is_checked)
+    )
+
+    qty_part = _format_quantity(quantity, unit)
+    line = f"{index}. {name}"
+    if qty_part:
+        line = f"{line}: {qty_part}"
+    if is_checked:
+        line = f"{line}، خریداری شده"
+    return line
 
 
 def generate_shopping_pdf(
@@ -88,9 +120,6 @@ def generate_shopping_pdf(
         )
     else:
         for index, item in enumerate(items, start=1):
-            name = item.get("name") if isinstance(item, dict) else item.name
-            quantity = item.get("quantity") if isinstance(item, dict) else item.quantity
-            unit = item.get("unit") if isinstance(item, dict) else item.unit
             is_checked = (
                 bool(item.get("is_checked", False))
                 if isinstance(item, dict)
@@ -105,11 +134,7 @@ def generate_shopping_pdf(
             pdf.set_text_color(120, 120, 120) if is_checked else pdf.set_text_color(45, 55, 48)
             pdf.set_font("Vazir", size=11)
 
-            qty_part = _format_quantity(quantity, unit)
-            status_prefix = "✓ " if is_checked else ""
-            text = f"{status_prefix}{index}. {name}"
-            if qty_part:
-                text = f"{text} - {qty_part}"
+            text = format_shopping_item_line(index, item)
 
             pdf.multi_cell(
                 w=pdf.epw,
@@ -117,6 +142,8 @@ def generate_shopping_pdf(
                 text=text,
                 align="R",
                 fill=True,
+                new_x="LMARGIN",
+                new_y="NEXT",
             )
 
     pdf.ln(8)
