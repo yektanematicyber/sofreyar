@@ -111,6 +111,33 @@ class NotificationNotFoundException(AppException):
         )
 
 
+class InvalidResetTokenException(AppException):
+    def __init__(self, detail: str = "توکن بازیابی نامعتبر یا منقضی شده است."):
+        super().__init__(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=detail,
+            error_code="INVALID_RESET_TOKEN",
+        )
+
+
+class InvalidCredentialsException(AppException):
+    def __init__(self, detail: str = "اطلاعات احراز هویت نامعتبر است."):
+        super().__init__(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=detail,
+            error_code="INVALID_CREDENTIALS",
+        )
+
+
+class UsernameTakenException(AppException):
+    def __init__(self, detail: str = "این نام کاربری قبلاً انتخاب شده است."):
+        super().__init__(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=detail,
+            error_code="USERNAME_TAKEN",
+        )
+
+
 class DatabaseException(AppException):
     def __init__(self, detail: str = "خطای داخلی در پایگاه داده رخ داده است."):
         super().__init__(

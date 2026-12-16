@@ -77,24 +77,14 @@ class RateLimiter:
         self.requests: dict[str, list[float]] = defaultdict(list)
         self.lock = Lock()
 
-    def __call__(self, request: Request) -> None:
+    def check_key(self, key: str) -> None:
+        """Enforces the sliding-window limit for an arbitrary key (e.g. IP or email)."""
         if not RATE_LIMIT_ENABLED:
             return
 
-        # Extract client IP (handles reverse proxy / docker X-Forwarded-For)
-        forwarded = request.headers.get("X-Forwarded-For")
-        if forwarded:
-            client_ip = forwarded.split(",")[0].strip()
-        elif request.client:
-            client_ip = request.client.host
-        else:
-            client_ip = "127.0.0.1"
-
-        key = f"{client_ip}:{request.url.path}"
         now = time.monotonic()
 
         with self.lock:
-            # Purge timestamps outside the sliding window
             cutoff = now - self.seconds
             active_timestamps = [t for t in self.requests[key] if t > cutoff]
 
@@ -109,6 +99,22 @@ class RateLimiter:
 
             active_timestamps.append(now)
             self.requests[key] = active_timestamps
+
+    def __call__(self, request: Request) -> None:
+        if not RATE_LIMIT_ENABLED:
+            return
+
+        # Extract client IP (handles reverse proxy / docker X-Forwarded-For)
+        forwarded = request.headers.get("X-Forwarded-For")
+        if forwarded:
+            client_ip = forwarded.split(",")[0].strip()
+        elif request.client:
+            client_ip = request.client.host
+        else:
+            client_ip = "127.0.0.1"
+
+        key = f"ip:{client_ip}:{request.url.path}"
+        self.check_key(key)
 
 
 class UserRateLimiter:

@@ -118,7 +118,7 @@ def test_get_current_user_with_invalid_token(client):
     assert response.status_code == 401
 
 
-def test_forgot_password_registered_email(client):
+def test_forgot_password_registered_email(client, fake_email_sender):
     register_user(client, email="forgot@example.com")
 
     response = client.post(
@@ -128,10 +128,13 @@ def test_forgot_password_registered_email(client):
 
     assert response.status_code == 200
     assert "message" in response.json()
-    assert response.json()["reset_token"] is not None
+    assert "reset_token" not in response.json()
+    assert len(fake_email_sender.sent_messages) == 1
+    assert fake_email_sender.sent_messages[0]["kind"] == "password_reset"
+    assert fake_email_sender.sent_messages[0]["to_email"] == "forgot@example.com"
 
 
-def test_forgot_password_unregistered_email(client):
+def test_forgot_password_unregistered_email(client, fake_email_sender):
     response = client.post(
         "/auth/forgot-password",
         json={"email": "notfound@example.com"},
@@ -139,17 +142,19 @@ def test_forgot_password_unregistered_email(client):
 
     assert response.status_code == 200
     assert "message" in response.json()
-    assert response.json()["reset_token"] is None
+    assert "reset_token" not in response.json()
+    assert fake_email_sender.sent_messages == []
 
 
-def test_reset_password_flow(client):
+def test_reset_password_flow(client, fake_email_sender):
     register_user(client, email="reset@example.com")
 
     forgot_res = client.post(
         "/auth/forgot-password",
         json={"email": "reset@example.com"},
     )
-    token = forgot_res.json()["reset_token"]
+    assert forgot_res.status_code == 200
+    token = fake_email_sender.sent_messages[-1]["token"]
 
     reset_res = client.post(
         "/auth/reset-password",
@@ -176,14 +181,15 @@ def test_reset_password_flow(client):
     assert "access_token" in new_login.json()
 
 
-def test_reset_password_cannot_reuse_token(client):
+def test_reset_password_cannot_reuse_token(client, fake_email_sender):
     register_user(client, email="reuse@example.com")
 
     forgot_res = client.post(
         "/auth/forgot-password",
         json={"email": "reuse@example.com"},
     )
-    token = forgot_res.json()["reset_token"]
+    assert forgot_res.status_code == 200
+    token = fake_email_sender.sent_messages[-1]["token"]
 
     first_reset = client.post(
         "/auth/reset-password",
@@ -194,7 +200,7 @@ def test_reset_password_cannot_reuse_token(client):
     )
     assert first_reset.status_code == 200
 
-    # Reusing the exact same token must fail
+    # Reusing the exact same token must fail with INVALID_RESET_TOKEN
     second_reset = client.post(
         "/auth/reset-password",
         json={
@@ -203,6 +209,7 @@ def test_reset_password_cannot_reuse_token(client):
         },
     )
     assert second_reset.status_code == 400
+    assert second_reset.json()["error_code"] == "INVALID_RESET_TOKEN"
 
 
 def test_reset_password_invalid_token(client):
@@ -214,6 +221,7 @@ def test_reset_password_invalid_token(client):
         },
     )
     assert response.status_code == 400
+    assert response.json()["error_code"] == "INVALID_RESET_TOKEN"
 
 
 def test_reset_password_short_password(client):

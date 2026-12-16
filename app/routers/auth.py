@@ -1,26 +1,31 @@
+from datetime import datetime, timedelta, timezone
 
-import jwt
-from jwt.exceptions import InvalidTokenError
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
-from sqlalchemy import select
+from fastapi.security import HTTPAuthorizationCredentials
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.dependencies import get_current_user
 from app.auth import (
+    PASSWORD_RESET_EXPIRE_MINUTES,
     create_access_token,
-    create_password_reset_token,
+    decode_access_token,
+    generate_reset_token,
     hash_password,
+    hash_reset_token,
     verify_password,
-    verify_password_reset_token,
 )
 from app.database import get_db
-from app.email_service import send_password_reset_email
-from app.models import User
+from app.dependencies import bearer_scheme, get_current_user
+from app.email_service import EmailSender, get_email_sender
+from app.exceptions import InvalidResetTokenException, UsernameTakenException
+from app.models import PasswordResetToken, RevokedToken, User
+from app.models.pantry_item import utc_now_naive
 from app.rate_limiter import RateLimiter
 from app.schemas.auth import (
     ForgotPasswordRequest,
     ForgotPasswordResponse,
+    ForgotUsernameRequest,
     MessageResponse,
     ResetPasswordRequest,
     TokenResponse,
@@ -33,8 +38,16 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 login_rate_limiter = RateLimiter(times=5, seconds=60)
 forgot_rate_limiter = RateLimiter(times=3, seconds=600)
+forgot_username_rate_limiter = RateLimiter(times=3, seconds=600)
 reset_rate_limiter = RateLimiter(times=5, seconds=300)
 register_rate_limiter = RateLimiter(times=5, seconds=60)
+
+GENERIC_PASSWORD_RESET_MESSAGE = (
+    "If this email is registered, password reset instructions have been sent."
+)
+GENERIC_USERNAME_REMINDER_MESSAGE = (
+    "If this email is registered, your username reminder has been sent."
+)
 
 
 @router.post(
@@ -49,20 +62,26 @@ def register_user(
 ):
     email = str(data.email).lower()
 
-    existing_user = db.scalar(
-        select(User).where(User.email == email)
-    )
-
+    existing_user = db.scalar(select(User).where(User.email == email))
     if existing_user:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This email is already registered",
         )
 
+    username = data.username.lower() if data.username is not None else None
+    if username is not None:
+        existing_username = db.scalar(
+            select(User).where(func.lower(User.username) == username)
+        )
+        if existing_username:
+            raise UsernameTakenException()
+
     user = User(
-    name=data.name,
-    email=email,
-    hashed_password=hash_password(data.password),
+        name=data.name,
+        username=username,
+        email=email,
+        hashed_password=hash_password(data.password),
     )
 
     db.add(user)
@@ -70,14 +89,16 @@ def register_user(
     try:
         db.commit()
         db.refresh(user)
-
     except IntegrityError:
         db.rollback()
+        if username is not None and db.scalar(
+            select(User).where(func.lower(User.username) == username)
+        ):
+            raise UsernameTakenException()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This email is already registered",
         )
-
     except SQLAlchemyError:
         db.rollback()
         raise HTTPException(
@@ -97,25 +118,58 @@ def login_user(
     data: UserLogin,
     db: Session = Depends(get_db),
 ):
-    user = db.scalar(
-        select(User).where(User.email == str(data.email).lower())
-    )
+    user = db.scalar(select(User).where(User.email == str(data.email).lower()))
 
-    if user is None or not verify_password(
-        data.password, user.hashed_password
-    ):
+    if user is None or not verify_password(data.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    token = create_access_token(user.id)
+    token = create_access_token(user.id, token_version=user.token_version)
 
     return {
         "access_token": token,
         "token_type": "bearer",
     }
+
+
+@router.post(
+    "/logout",
+    response_model=MessageResponse,
+    status_code=status.HTTP_200_OK,
+)
+def logout_user(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Revokes the caller's current JWT by recording its jti until expiration."""
+    payload = decode_access_token(credentials.credentials)
+    jti = payload.get("jti")
+    exp_ts = payload.get("exp")
+
+    if isinstance(jti, str) and jti:
+        if isinstance(exp_ts, (int, float)):
+            expires_at = datetime.fromtimestamp(exp_ts, tz=timezone.utc).replace(tzinfo=None)
+        else:
+            expires_at = utc_now_naive() + timedelta(hours=1)
+
+        if db.get(RevokedToken, jti) is None:
+            db.add(
+                RevokedToken(
+                    jti=jti,
+                    user_id=current_user.id,
+                    expires_at=expires_at,
+                )
+            )
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+
+    return {"message": "Logged out successfully."}
 
 
 @router.get("/me", response_model=UserResponse)
@@ -134,27 +188,30 @@ def forgot_password(
     data: ForgotPasswordRequest,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
+    email_sender: EmailSender = Depends(get_email_sender),
 ):
     email = str(data.email).lower()
-    user = db.scalar(
-        select(User).where(User.email == email)
-    )
+    forgot_rate_limiter.check_key(f"email:{email}:/auth/forgot-password")
 
+    user = db.scalar(select(User).where(User.email == email))
     if user is None:
-        return {
-            "message": "If this email is registered, password reset instructions have been sent.",
-            "reset_token": None,
-        }
+        return {"message": GENERIC_PASSWORD_RESET_MESSAGE}
 
-    reset_token = create_password_reset_token(user.id, user.hashed_password)
+    raw_token = generate_reset_token()
+    token_hash = hash_reset_token(raw_token)
+    now = utc_now_naive()
 
-    # Dispatch email sending in the background without blocking the HTTP response
-    background_tasks.add_task(send_password_reset_email, email, reset_token)
+    db.add(
+        PasswordResetToken(
+            user_id=user.id,
+            token_hash=token_hash,
+            expires_at=now + timedelta(minutes=PASSWORD_RESET_EXPIRE_MINUTES),
+        )
+    )
+    db.commit()
 
-    return {
-        "message": "If this email is registered, password reset instructions have been sent.",
-        "reset_token": reset_token,
-    }
+    background_tasks.add_task(email_sender.send_password_reset_email, email, raw_token)
+    return {"message": GENERIC_PASSWORD_RESET_MESSAGE}
 
 
 @router.post(
@@ -166,35 +223,63 @@ def reset_password(
     data: ResetPasswordRequest,
     db: Session = Depends(get_db),
 ):
-    try:
-        unverified_payload = jwt.decode(
-            data.token,
-            options={"verify_signature": False},
-        )
-        user_id = int(unverified_payload["sub"])
-    except (InvalidTokenError, ValueError, TypeError, KeyError):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired reset token",
-        )
+    token_hash = hash_reset_token(data.token)
+    reset_rate_limiter.check_key(f"token:{token_hash[:16]}:/auth/reset-password")
 
-    user = db.get(User, user_id)
+    reset_record = db.scalar(
+        select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash)
+    )
+    now = utc_now_naive()
+
+    if (
+        reset_record is None
+        or reset_record.used_at is not None
+        or reset_record.expires_at <= now
+    ):
+        raise InvalidResetTokenException()
+
+    user = db.get(User, reset_record.user_id)
     if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired reset token",
-        )
+        raise InvalidResetTokenException()
 
-    try:
-        verify_password_reset_token(data.token, user.hashed_password)
-    except (InvalidTokenError, ValueError, TypeError):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired reset token",
-        )
+    reset_rate_limiter.check_key(f"email:{user.email}:/auth/reset-password")
 
     user.hashed_password = hash_password(data.new_password)
+    user.token_version += 1
+    reset_record.used_at = now
+
+    # Mark any other unused reset tokens for this user as used
+    db.execute(
+        update(PasswordResetToken)
+        .where(
+            PasswordResetToken.user_id == user.id,
+            PasswordResetToken.used_at.is_(None),
+        )
+        .values(used_at=now)
+    )
     db.commit()
 
     return {"message": "Password has been reset successfully. You can now log in."}
 
+
+@router.post(
+    "/forgot-username",
+    response_model=MessageResponse,
+    dependencies=[Depends(forgot_username_rate_limiter)],
+)
+def forgot_username(
+    data: ForgotUsernameRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    email_sender: EmailSender = Depends(get_email_sender),
+):
+    email = str(data.email).lower()
+    forgot_username_rate_limiter.check_key(f"email:{email}:/auth/forgot-username")
+
+    user = db.scalar(select(User).where(User.email == email))
+    if user is not None and user.username:
+        background_tasks.add_task(
+            email_sender.send_username_reminder_email, email, user.username
+        )
+
+    return {"message": GENERIC_USERNAME_REMINDER_MESSAGE}

@@ -1,12 +1,16 @@
+from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import String
+from sqlalchemy import DateTime, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
+from app.models.pantry_item import utc_now_naive
 
 if TYPE_CHECKING:
+    from app.models.password_reset_token import PasswordResetToken
     from app.models.recipe import Recipe
+    from app.models.revoked_token import RevokedToken
 
 
 class User(Base):
@@ -17,6 +21,13 @@ class User(Base):
     name: Mapped[str] = mapped_column(
         String(200),
         nullable=False,
+    )
+
+    username: Mapped[str | None] = mapped_column(
+        String(20),
+        unique=True,
+        index=True,
+        nullable=True,
     )
 
     email: Mapped[str] = mapped_column(
@@ -31,8 +42,33 @@ class User(Base):
         nullable=False,
     )
 
+    token_version: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default="0",
+        nullable=False,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=utc_now_naive,
+        nullable=False,
+    )
+
     recipes: Mapped[list["Recipe"]] = relationship(
         "Recipe",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+
+    password_reset_tokens: Mapped[list["PasswordResetToken"]] = relationship(
+        "PasswordResetToken",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+
+    revoked_tokens: Mapped[list["RevokedToken"]] = relationship(
+        "RevokedToken",
         back_populates="user",
         cascade="all, delete-orphan",
     )
