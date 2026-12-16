@@ -138,6 +138,42 @@ class UsernameTakenException(AppException):
         )
 
 
+class AllergyExistsException(AppException):
+    def __init__(self, detail: str = "این حساسیت غذایی قبلاً ثبت شده است."):
+        super().__init__(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=detail,
+            error_code="ALLERGY_EXISTS",
+        )
+
+
+class AllergyNotFoundException(AppException):
+    def __init__(self, detail: str = "حساسیت غذایی مورد نظر یافت نشد."):
+        super().__init__(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=detail,
+            error_code="ALLERGY_NOT_FOUND",
+        )
+
+
+class SavedRecipeExistsException(AppException):
+    def __init__(self, detail: str = "این دستور پخت قبلاً ذخیره شده است."):
+        super().__init__(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=detail,
+            error_code="SAVED_RECIPE_EXISTS",
+        )
+
+
+class SavedRecipeNotFoundException(AppException):
+    def __init__(self, detail: str = "دستور پخت ذخیره‌شده مورد نظر یافت نشد."):
+        super().__init__(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=detail,
+            error_code="SAVED_RECIPE_NOT_FOUND",
+        )
+
+
 class DatabaseException(AppException):
     def __init__(self, detail: str = "خطای داخلی در پایگاه داده رخ داده است."):
         super().__init__(

@@ -8,9 +8,12 @@ from app.database import Base
 from app.models.pantry_item import utc_now_naive
 
 if TYPE_CHECKING:
+    from app.models.notification_preference import UserNotificationPreference
     from app.models.password_reset_token import PasswordResetToken
     from app.models.recipe import Recipe
     from app.models.revoked_token import RevokedToken
+    from app.models.saved_recipe import SavedRecipe
+    from app.models.user_allergy import UserAllergy
 
 
 class User(Base):
@@ -70,5 +73,24 @@ class User(Base):
     revoked_tokens: Mapped[list["RevokedToken"]] = relationship(
         "RevokedToken",
         back_populates="user",
+        cascade="all, delete-orphan",
+    )
+
+    allergies: Mapped[list["UserAllergy"]] = relationship(
+        "UserAllergy",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+
+    saved_recipes: Mapped[list["SavedRecipe"]] = relationship(
+        "SavedRecipe",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+
+    notification_preference: Mapped["UserNotificationPreference | None"] = relationship(
+        "UserNotificationPreference",
+        back_populates="user",
+        uselist=False,
         cascade="all, delete-orphan",
     )

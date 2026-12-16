@@ -11,7 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.database import Base, engine
 from app import models
 from app.exceptions import AppException
-from app.routers import auth, ingredients, notifications, pantry, recipes, suggestions
+from app.routers import auth, ingredients, notifications, pantry, recipes, suggestions, users
 from app.routers.shopping import router as shopping_router
 
 logger = logging.getLogger("safreyar.api")
@@ -96,6 +96,7 @@ app.include_router(suggestions.router)
 app.include_router(recipes.router)
 app.include_router(shopping_router)
 app.include_router(notifications.router)
+app.include_router(users.router)
 
 @app.get("/")
 def home():
