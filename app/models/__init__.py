@@ -6,6 +6,9 @@ from app.models.notification import Notification
 from app.models.shopping_item import ShoppingItem
 from app.models.password_reset_token import PasswordResetToken
 from app.models.revoked_token import RevokedToken
+from app.models.user_allergy import UserAllergy
+from app.models.saved_recipe import SavedRecipe
+from app.models.notification_preference import UserNotificationPreference
 
 __all__ = [
     "User",
@@ -16,4 +19,7 @@ __all__ = [
     "ShoppingItem",
     "PasswordResetToken",
     "RevokedToken",
+    "UserAllergy",
+    "SavedRecipe",
+    "UserNotificationPreference",
 ]
