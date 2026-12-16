@@ -12,6 +12,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
+from app.email_service import FakeEmailSender, get_email_sender
 from app.main import app
 from app import rate_limiter
 from app.llm.factory import reset_llm_service
@@ -70,7 +71,12 @@ def db_session(test_engine):
 
 
 @pytest.fixture
-def client(test_engine):
+def fake_email_sender():
+    return FakeEmailSender()
+
+
+@pytest.fixture
+def client(test_engine, fake_email_sender):
     TestingSessionLocal = sessionmaker(
         bind=test_engine,
         autoflush=False,
@@ -85,6 +91,7 @@ def client(test_engine):
             db.close()
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_email_sender] = lambda: fake_email_sender
 
     # عمداً از with استفاده نمی‌کنیم تا lifespan اجرا نشود.
     test_client = TestClient(app)
