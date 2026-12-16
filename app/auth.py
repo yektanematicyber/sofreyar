@@ -1,5 +1,7 @@
-
+import hashlib
 import os
+import secrets
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import bcrypt
@@ -14,7 +16,7 @@ ACCESS_TOKEN_EXPIRE_MINUTES = int(
     os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30")
 )
 PASSWORD_RESET_EXPIRE_MINUTES = int(
-    os.getenv("PASSWORD_RESET_EXPIRE_MINUTES", "15")
+    os.getenv("PASSWORD_RESET_EXPIRE_MINUTES", "30")
 )
 
 if not JWT_SECRET_KEY:
@@ -38,7 +40,7 @@ def verify_password(password: str, hashed_password: str) -> bool:
         return False
 
 
-def create_access_token(user_id: int) -> str:
+def create_access_token(user_id: int, token_version: int = 0) -> str:
     expires_at = datetime.now(timezone.utc) + timedelta(
         minutes=ACCESS_TOKEN_EXPIRE_MINUTES
     )
@@ -46,6 +48,8 @@ def create_access_token(user_id: int) -> str:
     payload = {
         "sub": str(user_id),
         "exp": expires_at,
+        "jti": str(uuid.uuid4()),
+        "ver": int(token_version),
     }
 
     return jwt.encode(
@@ -63,31 +67,11 @@ def decode_access_token(token: str) -> dict:
     )
 
 
-def create_password_reset_token(user_id: int, current_hashed_password: str) -> str:
-    expires_at = datetime.now(timezone.utc) + timedelta(
-        minutes=PASSWORD_RESET_EXPIRE_MINUTES
-    )
-    payload = {
-        "sub": str(user_id),
-        "type": "password_reset",
-        "exp": expires_at,
-    }
-    token_secret = f"{JWT_SECRET_KEY}:{current_hashed_password}"
-    return jwt.encode(
-        payload,
-        token_secret,
-        algorithm=JWT_ALGORITHM,
-    )
+def generate_reset_token() -> str:
+    """Generates a cryptographically secure URL-safe single-use reset token."""
+    return secrets.token_urlsafe(32)
 
 
-def verify_password_reset_token(token: str, current_hashed_password: str) -> int:
-    token_secret = f"{JWT_SECRET_KEY}:{current_hashed_password}"
-    payload = jwt.decode(
-        token,
-        token_secret,
-        algorithms=[JWT_ALGORITHM],
-    )
-    if payload.get("type") != "password_reset":
-        raise ValueError("Invalid token type")
-    return int(payload["sub"])
-
+def hash_reset_token(token: str) -> str:
+    """Returns the SHA-256 hex digest of a raw reset token for safe DB storage."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
