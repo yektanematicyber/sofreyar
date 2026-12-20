@@ -1,8 +1,13 @@
 from typing import Any
 
 from app.llm.interface import (
+    HealthGoal,
+    HealthProfileInput,
     LLMInvalidResponse,
     LLMService,
+    MealPlanDay,
+    MealPlanMeal,
+    MealPlanOutput,
     MealType,
     Nutrition,
     PantryItemInput,
@@ -923,3 +928,118 @@ class FakeLLMService(LLMService):
             is_fake=True,
         )
         return selected
+
+    async def generate_meal_plan(
+        self,
+        profile: HealthProfileInput,
+        days: int,
+        goal: HealthGoal,
+        allergies: list[str],
+        user_id: int | None = None,
+        request_id: str | None = None,
+    ) -> MealPlanOutput:
+        """Generates a deterministic Persian meal plan for tests and offline development."""
+        activity_mult = {
+            "sedentary": 1.2,
+            "light": 1.375,
+            "moderate": 1.55,
+            "active": 1.725,
+        }[profile.activity_level]
+        base_bmr = 10.0 * profile.weight_kg + 6.25 * profile.height_cm - 150.0
+        maintenance = int(round(base_bmr * activity_mult))
+        goal_delta = {"lose": -350, "maintain": 0, "gain": 350}[goal]
+        daily_target = max(1300, min(3200, maintenance + goal_delta))
+
+        norm_allergies = [
+            normalize_persian_text(a) for a in allergies if normalize_persian_text(a)
+        ]
+
+        def _is_safe(title: str, items: list[str]) -> bool:
+            if not norm_allergies:
+                return True
+            text = " ".join(
+                [normalize_persian_text(title)]
+                + [normalize_persian_text(i) for i in items]
+            )
+            return all(a not in text for a in norm_allergies)
+
+        meal_pools: dict[MealType, list[tuple[str, list[str], float]]] = {
+            "breakfast": [
+                ("نان سبوس‌دار و پنیر با سبزیجات", ["نان سبوس‌دار", "پنیر سفید", "خیار", "گوجه‌فرنگی"], 0.22),
+                ("املت سبزیجات و نان تازه", ["تخم‌مرغ", "گوجه‌فرنگی", "اسفناج", "نان سنگک"], 0.22),
+                ("عدسی گرم با آبلیمو", ["عدس سبز", "پیاز", "سیب‌زمینی", "آبلیمو"], 0.22),
+                ("فرنی جو دوسر و سیب", ["جو دوسر", "آب", "سیب", "دارچین"], 0.22),
+            ],
+            "lunch": [
+                ("خوراک سینه مرغ گریل و برنج کته", ["سینه مرغ", "برنج", "کدو سبز", "هویج"], 0.36),
+                ("خوراک عدس و سبزیجات با برنج", ["عدس سبز", "برنج", "پیاز", "جعفری"], 0.36),
+                ("خوراک بوقلمون و سیب‌زمینی تنوری", ["گوشت بوقلمون", "سیب‌زمینی", "فلفل دلمه‌ای"], 0.36),
+                ("پلو سبزیجات و نخودپخته", ["برنج", "نخود", "هویج", "شوید"], 0.36),
+            ],
+            "dinner": [
+                ("سوپ سبزیجات و جو سبک", ["جو", "هویج", "کرفس", "جعفری"], 0.28),
+                ("خوراک کدو و مرغ بخارپز", ["سینه مرغ", "کدو سبز", "پیاز", "لیمو ترش"], 0.28),
+                ("سالاد لوبیا و سبزیجات تازه", ["لوبیا چیتی", "کاهو", "خیار", "روغن زیتون"], 0.28),
+                ("کوکو سیب‌زمینی سبک با سالاد", ["سیب‌زمینی", "پیاز", "سبزی خوردن"], 0.28),
+            ],
+            "snack": [
+                ("سیب تازه و دارچین", ["سیب", "دارچین"], 0.14),
+                ("خیار و هویج خردشده", ["خیار", "هویج", "لیمو ترش"], 0.14),
+                ("ماست و خیار با نعنا", ["ماست", "خیار", "نعنا خشک"], 0.14),
+                ("گلابی و چای سبز", ["گلابی", "چای سبز"], 0.14),
+            ],
+        }
+
+        safe_fallbacks: dict[MealType, tuple[str, list[str], float]] = {
+            "breakfast": ("صبحانه سبک میوه و نان ساده", ["نان ساده", "هلو"], 0.22),
+            "lunch": ("ناهار ساده برنج و سبزیجات بخارپز", ["برنج ساده", "کلم بخارپز"], 0.36),
+            "dinner": ("شام سبک سوپ سبزیجات ساده", ["آب سبزیجات", "کلم", "جعفری"], 0.28),
+            "snack": ("میان‌وعده ساده میوه فصل", ["انار"], 0.14),
+        }
+
+        plan_days: list[MealPlanDay] = []
+        for day_idx in range(1, days + 1):
+            day_meals: list[MealPlanMeal] = []
+            for mtype in ("breakfast", "lunch", "dinner", "snack"):
+                pool = meal_pools[mtype]
+                safe_candidates = [entry for entry in pool if _is_safe(entry[0], entry[1])]
+                if safe_candidates:
+                    chosen_title, chosen_items, ratio = safe_candidates[(day_idx - 1) % len(safe_candidates)]
+                else:
+                    chosen_title, chosen_items, ratio = safe_fallbacks[mtype]
+                cals = max(80, int(round(daily_target * ratio)))
+                day_meals.append(
+                    MealPlanMeal(
+                        meal_type=mtype,
+                        title=chosen_title,
+                        items=chosen_items,
+                        approx_calories=cals,
+                    )
+                )
+            total_cals = sum(m.approx_calories for m in day_meals)
+            plan_days.append(
+                MealPlanDay(
+                    day=day_idx,
+                    meals=day_meals,
+                    total_calories=total_cals,
+                )
+            )
+
+        log_llm_telemetry(
+            user_id=user_id,
+            request_id=request_id,
+            model_name="fake-llm",
+            input_tokens=80,
+            output_tokens=200,
+            latency_ms=8.0,
+            status="success",
+            retry_required=False,
+            from_cache=False,
+            is_fake=True,
+        )
+        return MealPlanOutput(
+            goal=goal,
+            daily_target_calories=daily_target,
+            days=plan_days,
+            notes="مصرف کافی آب در طول روز و تنوع در سبزیجات تازه توصیه می‌شود.",
+        )

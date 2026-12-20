@@ -776,3 +776,84 @@ async def test_gemini_exclude_titles_triggers_retry_when_repeated_and_prefers_fr
     assert "املت گوجه‌فرنگی قهوه‌خانه‌ای" not in [r.title for r in recipes]
     first_prompt = mock_client.post.call_args_list[0].kwargs["json"]["contents"][0]["parts"][0]["text"]
     assert "املت گوجه‌فرنگی قهوه‌خانه‌ای" in first_prompt
+
+
+@pytest.mark.anyio
+async def test_gemini_generate_meal_plan_valid_and_retry_on_allergy_violation():
+    from app.llm.interface import HealthProfileInput
+
+    profile = HealthProfileInput(
+        gender="female",
+        birth_year=1996,
+        height_cm=165.0,
+        weight_kg=62.0,
+        activity_level="light",
+        goal="maintain",
+    )
+
+    bad_plan_with_allergy = json.dumps(
+        {
+            "goal": "maintain",
+            "daily_target_calories": 1800,
+            "days": [
+                {
+                    "day": 1,
+                    "meals": [
+                        {
+                            "meal_type": "breakfast",
+                            "title": "املت تخم‌مرغ",
+                            "items": ["تخم‌مرغ", "نان"],
+                            "approx_calories": 400,
+                        }
+                    ],
+                    "total_calories": 400,
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+    valid_plan = json.dumps(
+        {
+            "goal": "maintain",
+            "daily_target_calories": 1800,
+            "days": [
+                {
+                    "day": 1,
+                    "meals": [
+                        {
+                            "meal_type": "breakfast",
+                            "title": "عدسی گرم با نان",
+                            "items": ["عدس", "نان سنگک"],
+                            "approx_calories": 450,
+                        },
+                        {
+                            "meal_type": "lunch",
+                            "title": "خوراک مرغ و برنج",
+                            "items": ["سینه مرغ", "برنج"],
+                            "approx_calories": 650,
+                        },
+                    ],
+                    "total_calories": 1100,
+                }
+            ],
+            "notes": "نوشیدن آب کافی توصیه می‌شود.",
+        },
+        ensure_ascii=False,
+    )
+
+    mock_client = AsyncMock(spec=httpx.AsyncClient)
+    mock_client.post.side_effect = [
+        make_mock_gemini_response(bad_plan_with_allergy),
+        make_mock_gemini_response(valid_plan),
+    ]
+
+    service = GeminiLLMService(config=LLMConfig(gemini_api_key="test-key"), client=mock_client)
+    plan = await service.generate_meal_plan(
+        profile=profile,
+        days=1,
+        goal="maintain",
+        allergies=["تخم‌مرغ"],
+    )
+    assert mock_client.post.await_count == 2
+    assert len(plan.days) == 1
+    assert plan.days[0].meals[0].title == "عدسی گرم با نان"

@@ -137,3 +137,35 @@ def test_factory_returns_real_when_configured(monkeypatch):
 def test_interface_exceptions():
     assert issubclass(LLMTimeout, Exception)
     assert issubclass(LLMInvalidResponse, Exception)
+
+
+def test_fake_llm_service_generate_meal_plan_respects_days_goal_and_allergies():
+    from app.llm.interface import HealthProfileInput, MealPlanOutput
+
+    service = FakeLLMService()
+    profile = HealthProfileInput(
+        gender="male",
+        birth_year=1995,
+        height_cm=178.0,
+        weight_kg=78.0,
+        activity_level="moderate",
+        goal="lose",
+    )
+    plan = asyncio.run(
+        service.generate_meal_plan(
+            profile=profile,
+            days=3,
+            goal="lose",
+            allergies=["تخم‌مرغ", "ماست"],
+        )
+    )
+    assert isinstance(plan, MealPlanOutput)
+    assert plan.goal == "lose"
+    assert len(plan.days) == 3
+    assert [d.day for d in plan.days] == [1, 2, 3]
+    for day in plan.days:
+        assert len(day.meals) == 4
+        for meal in day.meals:
+            joined = meal.title + " " + " ".join(meal.items)
+            assert "تخم" not in joined
+            assert "ماست" not in joined

@@ -8,6 +8,8 @@ from pydantic import ValidationError
 
 from app.llm.config import LLMConfig, get_llm_config
 from app.llm.interface import (
+    HealthGoal,
+    HealthProfileInput,
     LLMAuthenticationError,
     LLMInvalidRequestError,
     LLMInvalidResponse,
@@ -16,12 +18,20 @@ from app.llm.interface import (
     LLMRateLimitError,
     LLMService,
     LLMTimeout,
+    MealPlanOutput,
     MealType,
     PantryItemInput,
     Recipe,
     TARGET_RECIPE_COUNT,
 )
-from app.llm.prompts import SYSTEM_PROMPT, build_retry_prompt, build_user_prompt
+from app.llm.prompts import (
+    MEAL_PLAN_SYSTEM_PROMPT,
+    SYSTEM_PROMPT,
+    build_meal_plan_prompt,
+    build_meal_plan_retry_prompt,
+    build_retry_prompt,
+    build_user_prompt,
+)
 from app.llm.telemetry import log_llm_telemetry
 from app.llm.validator import normalize_persian_text, validate_and_normalize_recipes
 
@@ -74,6 +84,57 @@ def _parse_and_validate_recipes(raw_text: str) -> list[Recipe]:
             raise ValueError(f"Validation error in recipe #{idx}: {err}") from err
 
     return recipes
+
+
+def _parse_and_validate_meal_plan(
+    raw_text: str,
+    expected_days: int,
+    expected_goal: HealthGoal,
+    allergies: list[str],
+) -> MealPlanOutput:
+    """Parses and validates a structured Persian meal plan against schema, day count, and allergies."""
+    cleaned = _clean_json_text(raw_text)
+    try:
+        data = json.loads(cleaned)
+    except json.JSONDecodeError as err:
+        raise ValueError(f"Malformed meal plan JSON: {err}") from err
+
+    if not isinstance(data, dict):
+        raise ValueError("Expected a JSON object for meal plan.")
+
+    try:
+        plan = MealPlanOutput.model_validate(data)
+    except ValidationError as err:
+        raise ValueError(f"Meal plan schema validation failed: {err}") from err
+
+    if len(plan.days) != expected_days:
+        raise ValueError(
+            f"Expected exactly {expected_days} day(s) in meal plan, got {len(plan.days)}."
+        )
+
+    day_numbers = [d.day for d in plan.days]
+    if day_numbers != list(range(1, expected_days + 1)):
+        raise ValueError(
+            f"Meal plan days must be numbered sequentially 1..{expected_days}, got {day_numbers}."
+        )
+
+    norm_allergies = [
+        normalize_persian_text(a) for a in allergies if normalize_persian_text(a)
+    ]
+    if norm_allergies:
+        for day in plan.days:
+            for meal in day.meals:
+                searchable = " ".join(
+                    [normalize_persian_text(meal.title)]
+                    + [normalize_persian_text(i) for i in meal.items]
+                )
+                for allergy_norm in norm_allergies:
+                    if allergy_norm in searchable:
+                        raise ValueError(
+                            f"Meal plan day {day.day} contains forbidden allergy ingredient."
+                        )
+
+    return plan.model_copy(update={"goal": expected_goal})
 
 
 def _scrub_secret(text: str, api_key: str) -> str:
@@ -198,6 +259,7 @@ class GeminiLLMService(LLMService):
         attempt: int,
         user_id: int | None = None,
         request_id: str | None = None,
+        system_prompt: str = SYSTEM_PROMPT,
     ) -> tuple[str, int, int, float, str]:
         """Calls Gemini generateContent REST API with bounded timeout, MAX_TOKENS detection, and error categorization."""
         if not self.config.gemini_api_key or not self.config.gemini_api_key.strip():
@@ -224,7 +286,7 @@ class GeminiLLMService(LLMService):
 
         payload = {
             "system_instruction": {
-                "parts": [{"text": SYSTEM_PROMPT}],
+                "parts": [{"text": system_prompt}],
             },
             "contents": [
                 {
@@ -581,4 +643,99 @@ class GeminiLLMService(LLMService):
             )
             raise LLMInvalidResponse(
                 f"Gemini generated invalid response after retry: {second_err}"
+            ) from second_err
+
+    async def generate_meal_plan(
+        self,
+        profile: HealthProfileInput,
+        days: int,
+        goal: HealthGoal,
+        allergies: list[str],
+        user_id: int | None = None,
+        request_id: str | None = None,
+    ) -> MealPlanOutput:
+        """Generates a validated multi-day Persian meal plan with one-shot retry."""
+        initial_prompt = build_meal_plan_prompt(profile, days, goal, allergies)
+
+        # Attempt 1
+        raw_text, in_tok1, out_tok1, lat1, finish1 = await self._call_model(
+            initial_prompt,
+            attempt=1,
+            user_id=user_id,
+            request_id=request_id,
+            system_prompt=MEAL_PLAN_SYSTEM_PROMPT,
+        )
+        first_error_msg = ""
+        try:
+            if finish1 == "MAX_TOKENS":
+                raise _GeminiTruncatedResponse(
+                    "Meal plan output truncated due to MAX_TOKENS limit."
+                )
+            plan = _parse_and_validate_meal_plan(raw_text, days, goal, allergies)
+            log_llm_telemetry(
+                user_id=user_id,
+                request_id=request_id,
+                model_name=self.config.gemini_model,
+                input_tokens=in_tok1,
+                output_tokens=out_tok1,
+                latency_ms=lat1,
+                status="success",
+                retry_required=False,
+                from_cache=False,
+                is_fake=False,
+            )
+            return plan
+        except ValueError as first_err:
+            first_error_msg = str(first_err)
+            logger.warning(
+                "First Gemini meal plan validation failed; triggering one-shot retry."
+            )
+
+        # Attempt 2
+        retry_prompt = build_meal_plan_retry_prompt(initial_prompt, raw_text, first_error_msg)
+        raw_retry, in_tok2, out_tok2, lat2, finish2 = await self._call_model(
+            retry_prompt,
+            attempt=2,
+            user_id=user_id,
+            request_id=request_id,
+            system_prompt=MEAL_PLAN_SYSTEM_PROMPT,
+        )
+        total_in = in_tok1 + in_tok2
+        total_out = out_tok1 + out_tok2
+        total_lat = lat1 + lat2
+        try:
+            if finish2 == "MAX_TOKENS":
+                raise _GeminiTruncatedResponse(
+                    "Meal plan output truncated on retry due to MAX_TOKENS limit."
+                )
+            plan = _parse_and_validate_meal_plan(raw_retry, days, goal, allergies)
+            log_llm_telemetry(
+                user_id=user_id,
+                request_id=request_id,
+                model_name=self.config.gemini_model,
+                input_tokens=total_in,
+                output_tokens=total_out,
+                latency_ms=total_lat,
+                status="success",
+                retry_required=True,
+                from_cache=False,
+                is_fake=False,
+            )
+            return plan
+        except ValueError as second_err:
+            log_llm_telemetry(
+                user_id=user_id,
+                request_id=request_id,
+                model_name=self.config.gemini_model,
+                input_tokens=total_in,
+                output_tokens=total_out,
+                latency_ms=total_lat,
+                status="failed",
+                retry_required=True,
+                from_cache=False,
+                is_fake=False,
+            )
+            logger.error("Second Gemini meal plan validation failed after retry.")
+            raise LLMInvalidResponse(
+                f"Gemini generated invalid meal plan after retry: {second_err}"
             ) from second_err
