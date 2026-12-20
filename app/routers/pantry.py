@@ -1,7 +1,7 @@
 import logging
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Query, UploadFile, status
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
@@ -9,6 +9,8 @@ from sqlalchemy.orm import Session, joinedload
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.exceptions import (
+    AppException,
+    BadRequestException,
     IngredientNotFoundException,
     InvalidRequestException,
     PantryItemNotFoundException,
@@ -225,32 +227,33 @@ def scan_expiry_date(
     }
 
     if image.content_type not in allowed_types:
-        raise HTTPException(
-            status_code=400,
-            detail="Only JPG, PNG and WEBP images are allowed",
-        )
+        raise BadRequestException("فقط تصاویر JPG، PNG و WEBP مجاز هستند.")
 
-    # خواندن تصویر
-    image_bytes = image.file.read()
+    # خواندن تصویر با سقف امن ۵ مگابایت + ۱ بایت برای جلوگیری از مصرف بی‌رویه حافظه
+    max_image_bytes = 5 * 1024 * 1024
+    image_bytes = image.file.read(max_image_bytes + 1)
 
-    # محدودیت حجم تصویر: 5 مگابایت
     if not image_bytes:
-        raise HTTPException(
-            status_code=400,
-            detail="Image is empty",
-        )
+        raise BadRequestException("فایل تصویر خالی است.")
 
-    if len(image_bytes) > 5 * 1024 * 1024:
-        raise HTTPException(
-            status_code=413,
-            detail="Image size must be less than 5 MB",
+    if len(image_bytes) > max_image_bytes:
+        raise AppException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="حجم تصویر باید کمتر از ۵ مگابایت باشد.",
+            error_code="PAYLOAD_TOO_LARGE",
         )
 
     try:
         result = extract_expiry_date(image_bytes)
-    except Exception:
+    except ValueError as err:
+        raise BadRequestException("فایل تصویر معتبر نیست یا قابل خواندن نبود.") from err
+    except Exception as err:
         logger.exception("OCR extraction failed for pantry item_id=%d", item_id)
-        raise
+        raise AppException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="پردازش تصویر با خطا مواجه شد. لطفاً مجدداً تلاش کنید.",
+            error_code="OCR_PROCESSING_FAILED",
+        ) from err
 
     return {
         "item_id": item.id,
