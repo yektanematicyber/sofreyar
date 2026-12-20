@@ -1,37 +1,37 @@
 # Safreyar API Contract
 
-**Backend:** FastAPI
-**Database:** PostgreSQL
-**API Base URL (Docker):** `http://localhost:8001`
-**Swagger Documentation:** `http://localhost:8001/docs`
+**Backend:** FastAPI (Python 3.12)  
+**Database:** Native PostgreSQL (`DATABASE_URL`)  
+**API Base URL (Local):** `http://localhost:8001`  
+**Swagger Documentation:** `http://localhost:8001/docs`  
+**Error Envelope (All Endpoints):** `{"detail": "<human-readable message>", "error_code": "<MACHINE_CODE>"}`
 
 ---
 
-## 1. Authentication
-
-All authentication endpoints use the `/auth` prefix.
+## 1. Authentication & Account Recovery (`/auth`)
 
 ### 1.1 Register
 
-**Endpoint:** `POST /auth/register`
+**Endpoint:** `POST /auth/register`  
+**Authentication:** Not required.  
+**Rate Limit:** 5 requests / 60s per IP.
 
 **Request Body:**
 
 ```json
 {
   "name": "Ali Ahmadi",
+  "username": "ali.ahmadi",
   "email": "ali@example.com",
   "password": "Password123"
 }
 ```
 
 **Validation:**
-- `name`: Required, 1–200 characters.
-- `email`: Required, valid email address.
-- `password`: Required, 8–72 characters.
-- Extra whitespace in the name is normalized.
-- Email is stored in lowercase.
-- `confirm_password` is not required by the backend.
+- `name`: Required, 1–200 characters (extra whitespace collapsed).
+- `username`: Optional (for backward compatibility with existing clients), 3–20 characters, lowercase English letters, digits, `_`, `.` (`^[a-z0-9_.]{3,20}$`). Case-insensitive unique.
+- `email`: Required, valid email address. Stored lowercase, case-insensitive unique.
+- `password`: Required, 8–72 characters, hashed with bcrypt.
 
 **Success Response:** `201 Created`
 
@@ -39,17 +39,27 @@ All authentication endpoints use the `/auth` prefix.
 {
   "id": 1,
   "name": "Ali Ahmadi",
-  "email": "ali@example.com"
+  "username": "ali.ahmadi",
+  "email": "ali@example.com",
+  "created_at": "2026-12-20T12:00:00",
+  "access_token": "JWT_TOKEN",
+  "token_type": "bearer"
 }
 ```
 
 **Possible Errors:**
-- `409 Conflict`: Email is already registered.
-- `422 Unprocessable Entity`: Invalid request data.
+- `409 Conflict` (`EMAIL_TAKEN`): Email is already registered.
+- `409 Conflict` (`USERNAME_TAKEN`): Username is already taken.
+- `422 Unprocessable Content` (`INVALID_REQUEST`): Invalid request data.
+- `429 Too Many Requests` (`RATE_LIMIT_EXCEEDED`): Rate limit exceeded (`Retry-After` header).
+
+---
 
 ### 1.2 Login
 
-**Endpoint:** `POST /auth/login`
+**Endpoint:** `POST /auth/login`  
+**Authentication:** Not required.  
+**Rate Limit:** 5 requests / 60s per IP.
 
 **Request Body:**
 
@@ -69,39 +79,46 @@ All authentication endpoints use the `/auth` prefix.
 }
 ```
 
-The client must save the access token and send it in the Authorization header for protected endpoints.
-
-**Authorization Header:**
-
-```http
-Authorization: Bearer JWT_TOKEN
-```
+Send on protected endpoints via `Authorization: Bearer <JWT_TOKEN>`.
 
 **Possible Errors:**
-- `401 Unauthorized`: Incorrect email or password.
-- `422 Unprocessable Entity`: Invalid request data.
+- `401 Unauthorized` (`INVALID_CREDENTIALS`): Same message for unknown email and wrong password.
+- `422 Unprocessable Content` (`INVALID_REQUEST`): Invalid request data.
+- `429 Too Many Requests` (`RATE_LIMIT_EXCEEDED`): Rate limit exceeded.
 
-### 1.3 Get Current User
+---
 
-**Endpoint:** `GET /auth/me`
+### 1.3 Logout
 
+**Endpoint:** `POST /auth/logout`  
 **Authentication:** Required.
 
+Revokes the caller's current JWT (`jti`) until its expiration without affecting other active sessions.
+
 **Success Response:** `200 OK`
 
 ```json
 {
-  "id": 1,
-  "name": "Ali Ahmadi",
-  "email": "ali@example.com"
+  "message": "Logged out successfully."
 }
 ```
 
-### 1.4 Forgot Password
+---
 
-**Endpoint:** `POST /auth/forgot-password`
+### 1.4 Get Current User (Legacy Alias)
 
-**Authentication:** Not required.
+**Endpoint:** `GET /auth/me`  
+**Authentication:** Required.
+
+Returns `{id, name, username, email, created_at}` (never returns `hashed_password`). See also `GET /users/me`.
+
+---
+
+### 1.5 Forgot Password
+
+**Endpoint:** `POST /auth/forgot-password`  
+**Authentication:** Not required.  
+**Rate Limit:** 3 requests / 600s per IP and per email.
 
 **Request Body:**
 
@@ -111,37 +128,32 @@ Authorization: Bearer JWT_TOKEN
 }
 ```
 
-**Success Response:** `200 OK`
+**Success Response:** `200 OK` (always returns the exact same generic message whether or not the email exists; reset token is hashed with SHA-256, valid 30 minutes, single-use, delivered only via `EmailSender`, and **never** returned in HTTP responses):
 
 ```json
 {
-  "message": "If this email is registered, password reset instructions have been sent.",
-  "reset_token": "JWT_RESET_TOKEN"
+  "message": "If this email is registered, password reset instructions have been sent."
 }
 ```
 
-*Note:* `reset_token` is included for testing and development until email SMTP service is connected. If the email is not registered, `reset_token` is `null` (preventing user enumeration).
+---
 
-### 1.5 Reset Password
+### 1.6 Reset Password
 
-**Endpoint:** `POST /auth/reset-password`
-
-**Authentication:** Not required.
+**Endpoint:** `POST /auth/reset-password`  
+**Authentication:** Not required.  
+**Rate Limit:** 5 requests / 300s per IP, per token prefix, and per email.
 
 **Request Body:**
 
 ```json
 {
-  "token": "JWT_RESET_TOKEN",
+  "token": "SINGLE_USE_RESET_TOKEN",
   "new_password": "NewSecretPassword123"
 }
 ```
 
-**Validation:**
-- `token`: Required.
-- `new_password`: Required, 8–72 characters.
-
-**Success Response:** `200 OK`
+**Success Response:** `200 OK` (atomically marks token used via `SELECT ... FOR UPDATE` and increments `token_version` to revoke existing sessions):
 
 ```json
 {
@@ -150,29 +162,111 @@ Authorization: Bearer JWT_TOKEN
 ```
 
 **Possible Errors:**
-- `400 Bad Request`: Invalid, expired, or already-used reset token.
-- `422 Unprocessable Entity`: Validation failure (e.g. password shorter than 8 characters).
-
+- `400 Bad Request` (`INVALID_RESET_TOKEN`): Unknown, expired, or already-used reset token.
+- `422 Unprocessable Content` (`INVALID_REQUEST`): Password shorter than 8 or longer than 72 characters.
+- `429 Too Many Requests` (`RATE_LIMIT_EXCEEDED`).
 
 ---
 
-## 2. Ingredients
+### 1.7 Forgot Username
 
-### 2.1 Search Ingredients
+**Endpoint:** `POST /auth/forgot-username`  
+**Authentication:** Not required.  
+**Rate Limit:** 3 requests / 600s per IP and per email.
 
-**Endpoint:** `GET /ingredients/search`
+**Request Body:**
 
+```json
+{
+  "email": "ali@example.com"
+}
+```
+
+**Success Response:** `200 OK` (always generic; username is sent only via `EmailSender` and never in HTTP response):
+
+```json
+{
+  "message": "If this email is registered, your username reminder has been sent."
+}
+```
+
+---
+
+## 2. Users & Profile (`/users`)
+
+All `/users/*` endpoints require JWT authentication.
+
+### 2.1 Get Profile
+
+**Endpoint:** `GET /users/me`  
+**Success Response:** `200 OK`
+
+```json
+{
+  "id": 1,
+  "name": "Ali Ahmadi",
+  "username": "ali.ahmadi",
+  "email": "ali@example.com",
+  "created_at": "2026-12-20T12:00:00"
+}
+```
+
+### 2.2 Update Display Name
+
+**Endpoint:** `PATCH /users/me`  
+**Request Body:** `{"name": "علی احمدی"}` (extra fields forbidden).  
+**Success Response:** `200 OK` — Updated profile.
+
+### 2.3 Update Username
+
+**Endpoint:** `PATCH /users/me/username`  
+**Request Body:** `{"username": "ali_chef"}` (3–20 chars, `[a-z0-9_.]`, case-insensitive unique).  
+**Success Response:** `200 OK` — Updated profile.  
+**Possible Errors:** `409 Conflict` (`USERNAME_TAKEN`), `422` (`INVALID_REQUEST`).
+
+### 2.4 Change Password
+
+**Endpoint:** `POST /users/me/password`  
+**Request Body:** `{"current_password": "...", "new_password": "..."}` (8–72 chars).  
+**Success Response:** `200 OK` (`{"message": "رمز عبور با موفقیت تغییر یافت."}`) and invalidates prior sessions.  
+**Possible Errors:** `400 Bad Request` (`INVALID_CREDENTIALS`), `422` (`INVALID_REQUEST`).
+
+### 2.5 Delete Account
+
+**Endpoint:** `DELETE /users/me`  
+**Request Body:** `{"password": "current_password"}`  
+**Success Response:** `204 No Content`. Cascades deletion across `pantry_items`, `recipes`, `shopping_items`, `notifications`, `user_allergies`, `saved_recipes`, `user_notification_preferences`, `user_health_profiles`, `meal_plans`, `password_reset_tokens`, and `revoked_tokens`.  
+**Possible Errors:** `400 Bad Request` (`INVALID_CREDENTIALS`).
+
+### 2.6 Allergies (Sensitivities)
+
+- `GET /users/me/allergies` → `200 OK` — List of `{id, user_id, ingredient_name, created_at}`.
+- `POST /users/me/allergies` with `{"ingredient_name": "تخم‌مرغ"}` → `201 Created` (stored normalized). Duplicate returns `409 Conflict` (`ALLERGY_EXISTS`).
+- `DELETE /users/me/allergies/{id}` → `204 No Content`. Non-owned or missing ID returns `404 Not Found` (`ALLERGY_NOT_FOUND`).
+
+### 2.7 Saved Recipes
+
+- `GET /users/me/saved-recipes` → `200 OK` — List of `{id, recipe_id, created_at, recipe}`.
+- `POST /users/me/saved-recipes` with `{"recipe_id": 12}` → `201 Created`. Non-owned recipe returns `404` (`RECIPE_NOT_FOUND`); duplicate returns `409` (`SAVED_RECIPE_EXISTS`).
+- `DELETE /users/me/saved-recipes/{recipe_id}` → `204 No Content`. Missing returns `404` (`SAVED_RECIPE_NOT_FOUND`).
+
+### 2.8 Notification Preferences
+
+- `GET /users/me/notification-preferences` → `200 OK` (`{"expiry_alert_enabled": true, "days_before_expiry": 3, "updated_at": null}`).
+- `PATCH /users/me/notification-preferences` with `{expiry_alert_enabled?, days_before_expiry?}` (`days_before_expiry`: integer 1–7). → `200 OK`.
+
+---
+
+## 3. Ingredients (`/ingredients`)
+
+### 3.1 Autocomplete / Search Ingredients
+
+**Endpoints:** `GET /ingredients` and `GET /ingredients/search` (identical behavior)  
 **Authentication:** Not required.
 
 **Query Parameters:**
-- `q`: Search text.
-- `limit`: Maximum number of results. Default: 10, maximum: 50.
-
-**Example:**
-
-```http
-GET /ingredients/search?q=گوجه&limit=10
-```
+- `q`: Search text (1–100 chars). Normalizes Persian/Arabic characters (`ي→ی`, `ك→ک`), ZWNJ, and extra spaces; escapes SQL LIKE wildcards.
+- `limit`: 1–50 (default: `10`).
 
 **Success Response:** `200 OK`
 
@@ -180,511 +274,300 @@ GET /ingredients/search?q=گوجه&limit=10
 [
   {
     "id": 1,
-    "name": "گوجه فرنگی",
+    "name": "گوجه‌فرنگی",
     "category": "سبزیجات",
     "default_unit": "عدد"
   }
 ]
 ```
 
-The database currently contains 105 seeded ingredients, primarily with Persian names. English searches such as `tomato` may return no results if no matching English name exists.
-
 ---
 
-## 3. Pantry
+## 4. Pantry (`/pantry`)
 
-All pantry endpoints require JWT authentication.
+All pantry endpoints require JWT authentication and strictly scope records to `current_user.id`.
 
-### 3.1 Add Pantry Item
+### 4.1 Add Pantry Item
 
 **Endpoint:** `POST /pantry`
 
-**Request Body:**
+Accepts **either** `ingredient_id` **or** `name` (not both, not neither):
 
 ```json
 {
   "ingredient_id": 6,
   "quantity": 2,
-  "unit": "عدد",
-  "expiry_date": "2026-11-10"
+  "unit": "piece",
+  "expiry_date": "2026-12-28"
+}
+```
+or
+```json
+{
+  "name": "تخم‌مرغ",
+  "quantity": 6,
+  "unit": "piece",
+  "expiry_date": "2026-12-28"
 }
 ```
 
-`expiry_date` is optional and can be `null`.
+**Validation:**
+- `quantity`: Finite float, `0 < quantity <= 1,000,000`.
+- `unit`: Canonical units `g`, `kg`, `ml`, `l`, `piece` (plus backward-compatible Persian UI units `گرم`, `کیلوگرم`, `میلی‌لیتر`, `میلی لیتر`, `لیتر`, `عدد`, `بسته`).
+- `expiry_date`: Optional ISO date (`YYYY-MM-DD`).
+
+**Success Response:** `201 Created`  
+**Possible Errors:** `401` (`UNAUTHORIZED`), `404` (`INGREDIENT_NOT_FOUND`), `422` (`INVALID_REQUEST`).
+
+### 4.2 List Pantry Items
+
+**Endpoint:** `GET /pantry?sort=id|expiry`  
+**Success Response:** `200 OK` — Current user's pantry items.
+
+### 4.3 Update & Delete Pantry Item
+
+- `PATCH /pantry/{item_id}` with `{quantity?, unit?, expiry_date?}` → `200 OK` (`404 PANTRY_ITEM_NOT_FOUND` for another user's item).
+- `DELETE /pantry/{item_id}` → `204 No Content` (`404 PANTRY_ITEM_NOT_FOUND` for another user's item).
+
+### 4.4 Scan Expiry Date (OCR)
+
+**Endpoint:** `POST /pantry/{item_id}/scan-expiry` (`multipart/form-data`, `image` JPG/PNG/WEBP, max 5 MB).  
+**Possible Errors:** `400` (`INVALID_REQUEST`), `401` (`UNAUTHORIZED`), `404` (`PANTRY_ITEM_NOT_FOUND`), `413` (`PAYLOAD_TOO_LARGE`), `500` (`OCR_PROCESSING_FAILED`).
+
+---
+
+## 5. AI Meal Suggestions & Recipes (`/suggestions`, `/recipes`)
+
+Powered by **Google Gemini** (`LLM_MODE=real`) or deterministic `FakeLLMService` (`LLM_MODE=fake`).
+
+### 5.1 Generate Meal Suggestions
+
+**Endpoint:** `POST /suggestions`  
+**Authentication:** Required.
+
+**Request Body (all fields optional):**
+
+```json
+{
+  "meal_type": "lunch",
+  "servings": 2,
+  "pantry_item_ids": [1, 2],
+  "refresh": false,
+  "exclude_titles": []
+}
+```
+
+**Validation & Rules:**
+- `meal_type`: `"breakfast" | "lunch" | "dinner" | "snack"` (default `"lunch"`).
+- `servings`: Integer `1..8` (default `2`).
+- `pantry_item_ids`: Optional list of pantry item IDs owned by the user. Empty list `[]` returns `400 EMPTY_PANTRY`; any foreign/missing ID returns `404 PANTRY_ITEM_NOT_FOUND`.
+- `refresh`: Boolean (default `false`). When `true`, skips cache and generates fresh recipes.
+- `exclude_titles`: Optional list of up to 30 recipe titles to avoid repeating.
+- **Recipe count:** Returns **4** validated Persian recipes (real Gemini mode strictly validates exact count = 4 with one-shot retry, then `502 INVALID_LLM_RESPONSE`).
+- **Food safety:** Expired pantry items are deterministically excluded before prompt construction.
+- **Prompt-injection protection:** Pantry item names are stripped of control characters, truncated to 60 characters, and passed as JSON inside `<PANTRY_DATA_JSON>...</PANTRY_DATA_JSON>` delimiters marked as untrusted data.
+- **Caching:** Stored on `recipes.cache_hash` (SHA-256 of user, meal type, servings, target count=4, model, prompt version, rules version, and sorted pantry items), valid for 24 hours (`RECIPE_CACHE_EXPIRE_HOURS`).
+- **Rate Limiting:** Checked **only** right before a real LLM call — **cache hits never consume quota**. Default: **10 real calls per 3600 seconds (1 hour)** per user (`SUGGESTIONS_RATE_LIMIT_TIMES`, `SUGGESTIONS_RATE_LIMIT_SECONDS`).
+- **Double-Tap Protection:** Per-`(user_id, cache_hash)` async lock with double-checked cache lookup ensures two identical concurrent requests make only one LLM call.
+- **Overall Deadline:** Bounded at `43` seconds (`SUGGESTIONS_OVERALL_DEADLINE_SECONDS`), mapped to `504 LLM_TIMEOUT`.
+
+**Success Response:** `200 OK` — Array of **4** `RecipeOut` objects.
+
+**Possible Errors:**
+- `400` (`EMPTY_PANTRY`)
+- `401` (`UNAUTHORIZED`)
+- `404` (`PANTRY_ITEM_NOT_FOUND`)
+- `422` (`INVALID_REQUEST`)
+- `429` (`RATE_LIMIT_EXCEEDED` + `Retry-After`)
+- `500` (`DATABASE_ERROR`)
+- `502` (`INVALID_LLM_RESPONSE`, `LLM_PROVIDER_ERROR`)
+- `504` (`LLM_TIMEOUT`)
+
+### 5.2 Get Saved Recipe & PDF Export
+
+- `GET /recipes/{id}` → `200 OK` (`RecipeOut`). Owner only; returns `404` (`RECIPE_NOT_FOUND`) otherwise. Zero LLM calls.
+- `GET /recipes/{id}/pdf` → `200 OK` (`application/pdf`). Owner only; returns `404` (`RECIPE_NOT_FOUND`) otherwise.
+
+---
+
+## 6. Shopping List (`/shopping-list`)
+
+All endpoints require JWT authentication and scope records strictly to `current_user.id`.
+
+- `GET /shopping-list?include_checked=true|false` → `200 OK` (unchecked first, then checked, by `created_at`).
+- `POST /shopping-list` `{name, quantity?, unit?}` → `201 Created` (`unit` in `g, kg, ml, l, piece`; `0 < quantity <= 1,000,000`; quantity & unit must be paired or both `null`). Duplicate normalized name → `409` (`SHOPPING_ITEM_EXISTS`).
+- `PATCH /shopping-list/{id}` `{name?, quantity?, unit?, is_checked?}` → `200 OK` (`404 SHOPPING_ITEM_NOT_FOUND`, `409 SHOPPING_ITEM_EXISTS`).
+- `DELETE /shopping-list/{id}` → `204 No Content` (`404 SHOPPING_ITEM_NOT_FOUND`).
+- `DELETE /shopping-list/checked` → `200 OK` (`{"deleted": 3}`).
+- `POST /shopping-list/from-recipe` `{"recipe_id": 12}` → `200 OK` (`{"added": [...], "skipped": [...]}`). Single transaction, zero LLM calls, `404 RECIPE_NOT_FOUND` if not owned. Deleting the source recipe keeps items and sets `source_recipe_id = null`.
+- `GET /shopping-list/pdf?include_checked=true|false` → `200 OK` (`application/pdf`).
+
+---
+
+## 7. Notifications (`/notifications`)
+
+- `GET /notifications?unread_only=false|true` → `200 OK` (`{"unread_count": 1, "items": [...]}`).
+- `PATCH /notifications/{id}/read` → `200 OK` (`404 NOTIFICATION_NOT_FOUND`).
+- `POST /notifications/read-all` → `200 OK` (`{"updated": 2}`).
+
+---
+
+## 8. Health & AI Meal Plans (`/health`)
+
+`GET /health` remains the unauthenticated service liveness probe returning `200 {"status": "ok"}`.  
+All `/health/*` sub-routes below require JWT authentication.
+
+### 8.1 Body Information Profile
+
+- `GET /health/profile` → `200 OK` (`HealthProfileOut`), or `404` (`HEALTH_PROFILE_MISSING`).
+- `PUT /health/profile`:
+
+```json
+{
+  "gender": "male",
+  "birth_year": 1995,
+  "height_cm": 175.0,
+  "weight_kg": 70.0,
+  "activity_level": "moderate",
+  "goal": "maintain"
+}
+```
+
+**Validation (returns `400 Bad Request` with `INVALID_REQUEST` on range/enum violations):**
+- `gender`: Optional `"male" | "female" | "other"`.
+- `birth_year`: Optional integer `1900..current_year`.
+- `height_cm`: Required `100..250`.
+- `weight_kg`: Required `30..300`.
+- `activity_level`: Required `"sedentary" | "light" | "moderate" | "active"`.
+- `goal`: Required `"lose" | "maintain" | "gain"`.
+
+**Success Response:** `200 OK` (`{user_id, gender, birth_year, height_cm, weight_kg, activity_level, goal, updated_at}`).
+
+### 8.2 Deterministic BMI
+
+**Endpoint:** `GET /health/bmi` (deterministic, zero LLM calls).
+
+**Success Response:** `200 OK`
+
+```json
+{
+  "bmi": 22.5,
+  "category": "normal",
+  "healthy_weight_range_kg": {
+    "min": 53.5,
+    "max": 72.0
+  }
+}
+```
+
+- Formula: `round(weight_kg / (height_m ** 2), 1)`.
+- Categories: `< 18.5` (`underweight`), `18.5–24.9` (`normal`), `25.0–29.9` (`overweight`), `>= 30.0` (`obese`).
+- **Possible Errors:** `401` (`UNAUTHORIZED`), `404` (`HEALTH_PROFILE_MISSING`).
+
+### 8.3 Generate Meal Plan
+
+**Endpoint:** `POST /health/meal-plan`  
+**Rate Limit:** Default 3 requests / 86400s (24 hours) per user (`MEAL_PLAN_RATE_LIMIT_TIMES`, `MEAL_PLAN_RATE_LIMIT_SECONDS`).
+
+**Request Body:**
+
+```json
+{
+  "days": 3,
+  "goal": "lose"
+}
+```
+
+- `days`: Integer `1..7` (default `3`).
+- `goal`: Optional override (`"lose" | "maintain" | "gain"`); defaults to profile's `goal`.
+- Passes user's health profile and `user_allergies` into `LLMService.generate_meal_plan` (Google Gemini in real mode, `FakeLLMService` in fake mode), validates output with Pydantic + allergy exclusion, retries once on invalid/`MAX_TOKENS` output, and persists to `meal_plans`.
 
 **Success Response:** `201 Created`
 
 ```json
 {
   "id": 1,
-  "ingredient_id": 6,
-  "quantity": 2,
-  "unit": "عدد",
-  "expiry_date": "2026-11-10",
-  "created_at": "2026-11-04T10:00:00",
-  "ingredient": {
-    "id": 6,
-    "name": "گوجه فرنگی",
-    "category": "سبزیجات",
-    "default_unit": "عدد"
-  }
-}
-```
-
-### 3.2 Get Pantry Items
-
-**Endpoint:** `GET /pantry`
-
-**Query Parameters:**
-- `sort=id`: Sort by ID (default).
-- `sort=expiry`: Sort by nearest expiration date first.
-
-Items without an expiration date appear last when using `sort=expiry`.
-
-**Example:**
-
-```http
-GET /pantry?sort=expiry
-```
-
-**Success Response:** `200 OK`
-
-Returns a list of pantry items using the same response structure as Add Pantry Item.
-
-### 3.3 Update Pantry Item
-
-**Endpoint:** `PATCH /pantry/{item_id}`
-
-**Request Body:**
-
-```json
-{
-  "quantity": 3,
-  "unit": "عدد",
-  "expiry_date": "2026-11-12"
-}
-```
-
-Only the fields that need to be updated should be sent.
-
-**Success Response:** `200 OK`
-
-Returns the updated pantry item.
-
-### 3.4 Delete Pantry Item
-
-**Endpoint:** `DELETE /pantry/{item_id}`
-
-**Success Response:** `204 No Content`
-
----
-
-## 4. AI Meal Suggestions & Recipes
-
-This module provides AI-driven Persian recipe generation based on the authenticated user's pantry contents.
-
-### 4.1 Generate Meal Suggestions
-
-**Endpoint:** `POST /suggestions`  
-**Authentication:** Required (`Authorization: Bearer <token>`)
-
-**Request Body:**
-
-```json
-{
-  "meal_type": "lunch",
-  "servings": 2
-}
-```
-
-**Validation:**
-- `meal_type`: Required. Allowed values: `"breakfast"`, `"lunch"`, `"dinner"`, `"snack"`.
-- `servings`: Required integer, must be greater than zero (`> 0`). Default is `2`.
-- **Source of truth:** Pantry inventory is loaded directly from the database for the authenticated user. Client cannot manipulate available ingredients.
-- **Expiry prioritization:** Ingredients closest to expiration (lowest days left) are prioritized to minimize food waste.
-
-**Caching Behavior:**
-- A deterministic SHA-256 cache key is computed from: `user_id`, `meal_type`, `servings`, model version, and normalized/sorted pantry items (ingredient IDs, names, quantities, units, expiry dates).
-- If identical pantry state and parameters were processed within `RECIPE_CACHE_EXPIRE_HOURS` (default: 24h), cached recipes are returned instantly without calling the LLM.
-- Any change in pantry quantities, units, or expiry dates automatically generates a different hash, invalidating the previous cache.
-
-**Rate Limiting:**
-- Throttled per authenticated user (`SUGGESTIONS_RATE_LIMIT_TIMES` / `SUGGESTIONS_RATE_LIMIT_SECONDS`, default: 10 requests per 60 seconds).
-- Exceeding the quota returns `429 Too Many Requests` with a `Retry-After: <seconds>` header.
-
-**Success Response:** `200 OK`
-
-```json
-[
-  {
-    "id": 12,
-    "user_id": 1,
-    "title": "املت گوجه‌فرنگی قهوه‌خانه‌ای",
-    "summary": "یک املت اصیل و لذیذ ایرانی با گوجه‌فرنگی پخته و تخم‌مرغ تازه، مناسب برای صبحانه یا شام سریع.",
-    "emoji": "🍳",
-    "cooking_time": 15,
-    "time_minutes": 15,
-    "difficulty": "easy",
-    "servings": 2,
-    "ingredients": [
-      {
-        "name": "تخم‌مرغ",
-        "amount": 4.0,
-        "unit": "piece",
-        "in_pantry": true
-      },
-      {
-        "name": "گوجه‌فرنگی",
-        "amount": 4.0,
-        "unit": "piece",
-        "in_pantry": true
-      },
-      {
-        "name": "روغن مایع",
-        "amount": 20.0,
-        "unit": "ml",
-        "in_pantry": false
-      }
-    ],
-    "uses": ["تخم‌مرغ", "گوجه‌فرنگی"],
-    "missing": ["روغن مایع"],
-    "steps": [
-      "گوجه‌فرنگی‌ها را رنده یا نگینی خرد کرده و در تابه تفت دهید تا آب آن به آرامی تبخیر شود.",
-      "روغن مایع، نمک و فلفل را به گوجه‌ها اضافه کرده و کمی تفت دهید تا روغن خوش‌رنگ شود.",
-      "تخم‌مرغ‌ها را روی گوجه‌ها شکسته، به آرامی مخلوط کنید و بگذارید با حرارت ملایم ببندد."
-    ],
-    "nutrition": {
-      "calories": 210,
-      "protein_g": 13.0,
-      "fiber_g": 2.0,
-      "carbs_g": 6.0,
-      "fat_g": 15.0
-    },
-    "created_at": "2026-11-19T14:30:00"
-  }
-]
-```
-
-**Standardized Error Responses:**
-
-| HTTP Status | Error Code | Description | Example Detail |
-|---|---|---|---|
-| `400 Bad Request` | `EMPTY_PANTRY` | User pantry contains zero items | `انبار شما خالی است. لطفاً ابتدا موادی به انبار خود اضافه کنید.` |
-| `422 Unprocessable Entity` | `INVALID_REQUEST` | Unsupported meal type or non-positive servings | `داده‌های ورودی نامعتبر است.` |
-| `429 Too Many Requests` | `RATE_LIMIT_EXCEEDED` | User exceeded suggestions quota | `سقف مجاز درخواست‌های پیشنهاد غذا به پایان رسیده است.` |
-| `502 Bad Gateway` | `LLM_PROVIDER_ERROR` | Google Gemini API unreachable | `خطا در برقراری ارتباط با ارائه‌دهنده هوش مصنوعی.` |
-| `502 Bad Gateway` | `INVALID_LLM_RESPONSE` | LLM response failed validation after retry | `پاسخ دریافتی از هوش مصنوعی ساختار معتبری نداشت.` |
-| `504 Gateway Timeout` | `LLM_TIMEOUT` | LLM call exceeded timeout threshold | `پاسخ سرویس هوش مصنوعی بیش از حد مجاز طول کشید.` |
-
----
-
-### 4.2 Get Saved Recipe Details
-
-**Endpoint:** `GET /recipes/{id}`  
-**Authentication:** Required (`Authorization: Bearer <token>`)
-
-**Path Parameters:**
-- `id` (integer, required): Database primary key ID of the saved recipe.
-
-**Security & Data Isolation:**
-- Only the user who generated/saved the recipe can access it.
-- If the recipe does not exist or belongs to another user, the server returns `404 Not Found` with error code `RECIPE_NOT_FOUND`.
-- Does not invoke the LLM.
-
-**Success Response:** `200 OK`
-
-```json
-{
-  "id": 12,
-  "user_id": 1,
-  "title": "املت گوجه‌فرنگی قهوه‌خانه‌ای",
-  "summary": "یک املت اصیل و لذیذ ایرانی با گوجه‌فرنگی پخته و تخم‌مرغ تازه، مناسب برای صبحانه یا شام سریع.",
-  "emoji": "🍳",
-  "cooking_time": 15,
-  "time_minutes": 15,
-  "difficulty": "easy",
-  "servings": 2,
-  "ingredients": [
+  "goal": "lose",
+  "daily_target_calories": 1950,
+  "days": [
     {
-      "name": "تخم‌مرغ",
-      "amount": 4.0,
-      "unit": "piece",
-      "in_pantry": true
+      "day": 1,
+      "meals": [
+        {
+          "meal_type": "breakfast",
+          "title": "نان سبوس‌دار و پنیر با سبزیجات",
+          "items": ["نان سبوس‌دار", "پنیر سفید", "خیار", "گوجه‌فرنگی"],
+          "approx_calories": 429
+        }
+      ],
+      "total_calories": 1950
     }
   ],
-  "uses": ["تخم‌مرغ"],
-  "missing": ["روغن"],
-  "steps": ["گوجه‌ها را تفت دهید..."],
-  "nutrition": {
-    "calories": 210,
-    "protein_g": 13.0,
-    "fiber_g": 2.0,
-    "carbs_g": 6.0,
-    "fat_g": 15.0
-  },
-  "created_at": "2026-11-19T14:30:00"
+  "notes": "مصرف کافی آب در طول روز توصیه می‌شود.",
+  "disclaimer": "این برنامه پزشکی نیست و با پزشک یا متخصص تغذیه مشورت کنید.",
+  "created_at": "2026-12-20T14:00:00"
 }
 ```
 
-**Possible Errors:**
-- `401 Unauthorized`: Missing or invalid Bearer token.
-- `404 Not Found`: Recipe with given ID does not exist or belongs to another user (`RECIPE_NOT_FOUND`).
+**Possible Errors:** `401` (`UNAUTHORIZED`), `404` (`HEALTH_PROFILE_MISSING`), `422` (`INVALID_REQUEST`), `429` (`RATE_LIMIT_EXCEEDED`), `502` (`INVALID_LLM_RESPONSE`, `LLM_PROVIDER_ERROR`), `504` (`LLM_TIMEOUT`).
 
-### 4.3 Export Saved Recipe PDF
+### 8.4 List & Retrieve Meal Plans
 
-**Endpoint:** `GET /recipes/{id}/pdf`  
-**Authentication:** Required (`Authorization: Bearer <token>`)
-
-**Success Response:** `200 OK` (`application/pdf`)  
-Returns a Persian RTL PDF download (`recipe-{id}.pdf`) containing the recipe title, summary, cooking details, ingredients, steps, and nutrition summary.
-
-**Possible Errors:**
-- `401 Unauthorized`: Missing or invalid Bearer token.
-- `404 Not Found`: Recipe does not exist or belongs to another user (`RECIPE_NOT_FOUND`).
+- `GET /health/meal-plans` → `200 OK` — Array of current user's saved `MealPlanOut` (newest first, every item includes `disclaimer`).
+- `GET /health/meal-plans/{id}` → `200 OK` (`MealPlanOut`). Returns `404` (`MEAL_PLAN_NOT_FOUND`) if missing or owned by another user.
 
 ---
 
-## 5. Shopping List
+## 9. Complete Error Code Reference
 
-All shopping list endpoints use the `/shopping-list` prefix, require JWT authentication, and only access the current user's rows.
-
-### 5.1 Item Shape
-
-```json
-{
-  "id": 1,
-  "name": "گوجه فرنگی",
-  "quantity": 2.0,
-  "unit": "kg",
-  "is_checked": false,
-  "source_recipe_id": null,
-  "created_at": "2026-12-12T10:00:00",
-  "updated_at": "2026-12-12T10:00:00"
-}
-```
-
-- `quantity` and `unit` may both be `null`, or both provided (`unit` must be one of `g`, `kg`, `ml`, `l`, `piece`; `quantity > 0`).
-- Duplicate detection uses a shared Persian/Arabic/ZWNJ/whitespace normalizer (`"گوجه فرنگی"` and `"گوجه‌فرنگی"` map to the same normalized key).
-- Items are returned unchecked first, then checked, ordered by `created_at`.
-
-### 5.2 List Shopping Items
-
-**Endpoint:** `GET /shopping-list`  
-**Query Parameters:**
-- `include_checked`: `true` (default) or `false`.
-
-**Success Response:** `200 OK` — Array of shopping items.
-
-### 5.3 Add Shopping Item
-
-**Endpoint:** `POST /shopping-list`
-
-**Request Body:**
-
-```json
-{
-  "name": "گوجه فرنگی",
-  "quantity": 2,
-  "unit": "kg"
-}
-```
-
-**Success Response:** `201 Created` — The created item.  
-**Possible Errors:**
-- `401 Unauthorized`: Missing or invalid token.
-- `409 Conflict`: `SHOPPING_ITEM_EXISTS`.
-- `422 Unprocessable Entity`: `INVALID_REQUEST` (invalid name, unit, or mismatched `quantity`/`unit`).
-
-### 5.4 Update Shopping Item
-
-**Endpoint:** `PATCH /shopping-list/{id}`
-
-**Request Body:** Any subset of `{name?, quantity?, unit?, is_checked?}`.
-
-**Success Response:** `200 OK` — The updated item.  
-**Possible Errors:**
-- `401 Unauthorized`: Missing or invalid token.
-- `404 Not Found`: `SHOPPING_ITEM_NOT_FOUND`.
-- `409 Conflict`: `SHOPPING_ITEM_EXISTS` (if renamed to an existing normalized name).
-- `422 Unprocessable Entity`: `INVALID_REQUEST`.
-
-### 5.5 Delete Shopping Item
-
-**Endpoint:** `DELETE /shopping-list/{id}`
-
-**Success Response:** `204 No Content`  
-**Possible Errors:** `401`, `404` (`SHOPPING_ITEM_NOT_FOUND`).
-
-### 5.6 Delete Checked Items
-
-**Endpoint:** `DELETE /shopping-list/checked`
-
-**Success Response:** `200 OK`
-
-```json
-{
-  "deleted": 3
-}
-```
-
-### 5.7 Add Missing Ingredients from Recipe
-
-**Endpoint:** `POST /shopping-list/from-recipe`
-
-**Request Body:**
-
-```json
-{
-  "recipe_id": 12
-}
-```
-
-**Success Response:** `200 OK`
-
-```json
-{
-  "added": [],
-  "skipped": ["گوجه فرنگی"]
-}
-```
-
-- Uses the stored `missing` list from the saved recipe (no LLM call).
-- Items already present (by normalized name) are returned in `skipped`; new items are inserted atomically with `source_recipe_id`.
-- **Possible Errors:** `401`, `404` (`RECIPE_NOT_FOUND`).
-
-### 5.8 Export Shopping List PDF
-
-**Endpoint:** `GET /shopping-list/pdf`  
-**Query Parameters:**
-- `include_checked`: `true` (default, matches `GET /shopping-list`) or `false`.
-
-**Success Response:** `200 OK` (`application/pdf`) — Persian RTL PDF (`shopping-list.pdf`).
+| Error Code | HTTP Status | Meaning |
+|---|---|---|
+| `UNAUTHORIZED` | `401` | Missing, invalid, expired, or revoked Bearer JWT |
+| `INVALID_CREDENTIALS` | `400` / `401` | Wrong login credentials (`401`) or wrong current password (`400`) |
+| `EMAIL_TAKEN` | `409` | Email already registered (case-insensitive) |
+| `USERNAME_TAKEN` | `409` | Username already taken (case-insensitive) |
+| `INVALID_RESET_TOKEN` | `400` | Unknown, expired, or already-used password reset token |
+| `INVALID_REQUEST` | `400` / `422` | Schema, range, unit, or MIME validation failure |
+| `PAYLOAD_TOO_LARGE` | `413` | Uploaded OCR image exceeds 5 MB |
+| `OCR_PROCESSING_FAILED` | `500` | Internal OCR processing error |
+| `INGREDIENT_NOT_FOUND` | `404` | Referenced `ingredient_id` does not exist |
+| `PANTRY_ITEM_NOT_FOUND` | `404` | Pantry item missing or owned by another user |
+| `EMPTY_PANTRY` | `400` | Pantry/selection is empty or all items are expired |
+| `RECIPE_NOT_FOUND` | `404` | Recipe missing or owned by another user |
+| `SHOPPING_ITEM_EXISTS` | `409` | Duplicate normalized shopping item for user |
+| `SHOPPING_ITEM_NOT_FOUND` | `404` | Shopping item missing or owned by another user |
+| `NOTIFICATION_NOT_FOUND` | `404` | Notification missing or owned by another user |
+| `ALLERGY_EXISTS` | `409` | Duplicate normalized allergy for user |
+| `ALLERGY_NOT_FOUND` | `404` | Allergy missing or owned by another user |
+| `SAVED_RECIPE_EXISTS` | `409` | Recipe already saved by user |
+| `SAVED_RECIPE_NOT_FOUND` | `404` | Saved recipe entry missing |
+| `HEALTH_PROFILE_MISSING` | `404` | Health profile not set yet |
+| `MEAL_PLAN_NOT_FOUND` | `404` | Meal plan missing or owned by another user |
+| `RATE_LIMIT_EXCEEDED` | `429` | Per-IP, per-email, or per-user rate limit exceeded (`Retry-After`) |
+| `LLM_TIMEOUT` | `504` | LLM generation exceeded timeout or 43s overall deadline |
+| `INVALID_LLM_RESPONSE` | `502` | LLM output failed validation after retry |
+| `LLM_PROVIDER_ERROR` | `502` | Google Gemini API transport or provider error |
+| `PDF_FONT_MISSING` / `PDF_GENERATION_FAILED` | `500` | PDF rendering failure |
+| `DATABASE_ERROR` | `500` | Unhandled PostgreSQL error |
 
 ---
 
-## 6. Notifications
+## 10. Local Development Environment (Native PostgreSQL)
 
-All notification endpoints require JWT authentication.
-
-### 6.1 List Notifications
-
-**Endpoint:** `GET /notifications`  
-**Query Parameters:**
-- `unread_only`: `false` (default) or `true`.
-
-**Success Response:** `200 OK`
-
-```json
-{
-  "unread_count": 1,
-  "items": [
-    {
-      "id": 1,
-      "title": "هشدار انقضای فردا",
-      "message": "مواد غذایی زیر ۱ روز دیگر منقضی می‌شوند: شیر، ماست",
-      "notification_type": "expiry_1_day",
-      "item_ids": [4, 7],
-      "reference_date": "2026-12-12",
-      "is_read": false,
-      "created_at": "2026-12-12T09:00:00"
-    }
-  ]
-}
-```
-
-### 6.2 Mark Notification as Read
-
-**Endpoint:** `PATCH /notifications/{id}/read`
-
-**Success Response:** `200 OK` — Updated notification object.  
-**Possible Errors:** `401`, `404` (`NOTIFICATION_NOT_FOUND`).
-
-### 6.3 Mark All Notifications as Read
-
-**Endpoint:** `POST /notifications/read-all`
-
-**Success Response:** `200 OK`
-
-```json
-{
-  "updated": 2
-}
-```
-
----
-
-## 7. Common API Rules
-
-- Content type for JSON requests: `application/json`.
-- Protected endpoints require a valid JWT access token.
-- Send the token using `Authorization: Bearer <token>`.
-- Dates use the ISO format: `YYYY-MM-DD`.
-- Quantity must be greater than zero.
-- Invalid request data returns `422 Unprocessable Entity`.
-- Missing or invalid authentication returns `401 Unauthorized`.
-- **Rate Limiting:** Auth endpoints enforce sliding-window rate limits to prevent brute-force attacks:
-  - `POST /auth/login`: 5 requests per 60 seconds.
-  - `POST /auth/register`: 5 requests per 60 seconds.
-  - `POST /auth/forgot-password`: 3 requests per 10 minutes.
-  - `POST /auth/reset-password`: 5 requests per 5 minutes.
-  - When a rate limit is exceeded, the server returns `429 Too Many Requests` with a `Retry-After: <seconds>` header.
-
-
----
-
-## 8. Development Environment
-
-### Local Backend
-
-Run the backend locally:
+1. Ensure local PostgreSQL is running and `.env` sets `DATABASE_URL=postgresql://...`.
+2. Apply migrations and seed ingredients:
 
 ```powershell
-python -m uvicorn app.main:app --reload --port 8001
+.\.venv-1\Scripts\python.exe -m alembic upgrade head
+.\.venv-1\Scripts\python.exe -m app.seed
 ```
 
-Base URL:
-
-```text
-http://127.0.0.1:8001
-```
-
-### Docker Backend
-
-Start the Docker services:
+3. Start the server:
 
 ```powershell
-docker compose --env-file .env.docker up -d --build
+.\.venv-1\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8001 --reload
 ```
 
-Base URL:
-
-```text
-http://localhost:8001
-```
-
-### Android Emulator
-
-For Android Studio's standard emulator, use:
-
-```text
-http://10.0.2.2:8001/
-```
-
-For MEmu or another emulator, use the host computer's accessible LAN IPv4 address:
-
-```text
-http://HOST_LAN_IP:8001/
-```
-
-The backend must be reachable from the emulator, and Android development builds using HTTP must allow cleartext traffic.
-
----
-
-## 9. Future Planned Features
-
-The following features are planned for future sprints:
-
-- Nutrition goal tracking & historical analytics.
-- Daily and weekly meal schedule planning.
-- Push notification device registration (FCM) & user alert preferences.
-- Semantic ingredient substitution engine (e.g. Greek yogurt for sour cream).
+- **Local PC / Swagger:** `http://127.0.0.1:8001/docs`
+- **Android Studio Emulator:** `http://10.0.2.2:8001/`
+- **Physical Android Device (same Wi-Fi):** `http://<HOST_LAN_IP>:8001/`
