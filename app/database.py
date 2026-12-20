@@ -1,4 +1,3 @@
-
 import os
 
 from dotenv import load_dotenv
@@ -11,6 +10,11 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 
 if not DATABASE_URL:
     raise RuntimeError("DATABASE_URL is not set in .env")
+
+if not DATABASE_URL.startswith(("postgresql://", "postgresql+")):
+    raise RuntimeError(
+        "DATABASE_URL must be a PostgreSQL connection string (postgresql://...)"
+    )
 
 engine = create_engine(
     DATABASE_URL,

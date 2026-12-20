@@ -1,15 +1,12 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, JSON
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
 from app.models.pantry_item import utc_now_naive
-
-# Native JSONB in PostgreSQL, standard JSON in SQLite
-JSON_TYPE = JSON().with_variant(JSONB, "postgresql")
 
 
 class Recipe(Base):
@@ -30,12 +27,12 @@ class Recipe(Base):
     difficulty: Mapped[str] = mapped_column(String(20), nullable=False)
     servings: Mapped[int] = mapped_column(Integer, nullable=False)
 
-    # Structured details stored as JSON/JSONB
-    ingredients: Mapped[list[dict[str, Any]]] = mapped_column(JSON_TYPE, nullable=False)
-    uses: Mapped[list[str]] = mapped_column(JSON_TYPE, nullable=False)
-    missing: Mapped[list[str]] = mapped_column(JSON_TYPE, nullable=False)
-    steps: Mapped[list[str]] = mapped_column(JSON_TYPE, nullable=False)
-    nutrition: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, nullable=False)
+    # Structured details stored as PostgreSQL JSONB
+    ingredients: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    uses: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    missing: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    steps: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    nutrition: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
 
     # Deterministic cache hash (indexed for rapid cache lookup)
     cache_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
