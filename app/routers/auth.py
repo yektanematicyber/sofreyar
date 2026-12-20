@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, status
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -18,7 +18,13 @@ from app.auth import (
 from app.database import get_db
 from app.dependencies import bearer_scheme, get_current_user
 from app.email_service import EmailSender, get_email_sender
-from app.exceptions import InvalidResetTokenException, UsernameTakenException
+from app.exceptions import (
+    DatabaseException,
+    EmailTakenException,
+    InvalidResetTokenException,
+    UnauthorizedCredentialsException,
+    UsernameTakenException,
+)
 from app.models import PasswordResetToken, RevokedToken, User
 from app.models.pantry_item import utc_now_naive
 from app.rate_limiter import RateLimiter
@@ -27,12 +33,14 @@ from app.schemas.auth import (
     ForgotPasswordResponse,
     ForgotUsernameRequest,
     MessageResponse,
+    RegisterResponse,
     ResetPasswordRequest,
     TokenResponse,
     UserLogin,
     UserRegister,
     UserResponse,
 )
+from app.schemas.error import error_responses
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -52,22 +60,26 @@ GENERIC_USERNAME_REMINDER_MESSAGE = (
 
 @router.post(
     "/register",
-    response_model=UserResponse,
+    response_model=RegisterResponse,
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(register_rate_limiter)],
+    responses=error_responses(
+        (409, "EMAIL_TAKEN", "ایمیل قبلاً ثبت شده است."),
+        (409, "USERNAME_TAKEN", "نام کاربری قبلاً انتخاب شده است."),
+        (422, "INVALID_REQUEST", "داده‌های ورودی نامعتبر است."),
+        (429, "RATE_LIMIT_EXCEEDED", "تعداد درخواست بیش از حد مجاز است."),
+        (500, "DATABASE_ERROR", "خطای داخلی پایگاه داده."),
+    ),
 )
 def register_user(
     data: UserRegister,
     db: Session = Depends(get_db),
 ):
-    email = str(data.email).lower()
+    email = str(data.email).strip().lower()
 
-    existing_user = db.scalar(select(User).where(User.email == email))
+    existing_user = db.scalar(select(User).where(func.lower(User.email) == email))
     if existing_user:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This email is already registered",
-        )
+        raise EmailTakenException()
 
     username = data.username.lower() if data.username is not None else None
     if username is not None:
@@ -89,43 +101,48 @@ def register_user(
     try:
         db.commit()
         db.refresh(user)
-    except IntegrityError:
+    except IntegrityError as err:
         db.rollback()
         if username is not None and db.scalar(
             select(User).where(func.lower(User.username) == username)
         ):
-            raise UsernameTakenException()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This email is already registered",
-        )
-    except SQLAlchemyError:
+            raise UsernameTakenException() from err
+        raise EmailTakenException() from err
+    except SQLAlchemyError as err:
         db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Could not create user",
-        )
+        raise DatabaseException() from err
 
-    return user
+    token = create_access_token(user.id, token_version=user.token_version)
+    return RegisterResponse(
+        id=user.id,
+        name=user.name,
+        username=user.username,
+        email=user.email,
+        created_at=user.created_at,
+        access_token=token,
+        token_type="bearer",
+    )
 
 
 @router.post(
     "/login",
     response_model=TokenResponse,
     dependencies=[Depends(login_rate_limiter)],
+    responses=error_responses(
+        (401, "INVALID_CREDENTIALS", "ایمیل یا رمز عبور اشتباه است."),
+        (422, "INVALID_REQUEST", "داده‌های ورودی نامعتبر است."),
+        (429, "RATE_LIMIT_EXCEEDED", "تعداد درخواست بیش از حد مجاز است."),
+    ),
 )
 def login_user(
     data: UserLogin,
     db: Session = Depends(get_db),
 ):
-    user = db.scalar(select(User).where(User.email == str(data.email).lower()))
+    email = str(data.email).strip().lower()
+    user = db.scalar(select(User).where(func.lower(User.email) == email))
 
     if user is None or not verify_password(data.password, user.hashed_password):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect email or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        raise UnauthorizedCredentialsException()
 
     token = create_access_token(user.id, token_version=user.token_version)
 
@@ -139,6 +156,9 @@ def login_user(
     "/logout",
     response_model=MessageResponse,
     status_code=status.HTTP_200_OK,
+    responses=error_responses(
+        (401, "UNAUTHORIZED", "احراز هویت نامعتبر یا منقضی شده است."),
+    ),
 )
 def logout_user(
     credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
@@ -172,7 +192,13 @@ def logout_user(
     return {"message": "Logged out successfully."}
 
 
-@router.get("/me", response_model=UserResponse)
+@router.get(
+    "/me",
+    response_model=UserResponse,
+    responses=error_responses(
+        (401, "UNAUTHORIZED", "احراز هویت نامعتبر یا منقضی شده است."),
+    ),
+)
 def read_current_user(
     current_user: User = Depends(get_current_user),
 ):
@@ -183,6 +209,10 @@ def read_current_user(
     "/forgot-password",
     response_model=ForgotPasswordResponse,
     dependencies=[Depends(forgot_rate_limiter)],
+    responses=error_responses(
+        (422, "INVALID_REQUEST", "ایمیل واردشده نامعتبر است."),
+        (429, "RATE_LIMIT_EXCEEDED", "تعداد درخواست بیش از حد مجاز است."),
+    ),
 )
 def forgot_password(
     data: ForgotPasswordRequest,
@@ -190,10 +220,10 @@ def forgot_password(
     db: Session = Depends(get_db),
     email_sender: EmailSender = Depends(get_email_sender),
 ):
-    email = str(data.email).lower()
+    email = str(data.email).strip().lower()
     forgot_rate_limiter.check_key(f"email:{email}:/auth/forgot-password")
 
-    user = db.scalar(select(User).where(User.email == email))
+    user = db.scalar(select(User).where(func.lower(User.email) == email))
     if user is None:
         return {"message": GENERIC_PASSWORD_RESET_MESSAGE}
 
@@ -218,6 +248,11 @@ def forgot_password(
     "/reset-password",
     response_model=MessageResponse,
     dependencies=[Depends(reset_rate_limiter)],
+    responses=error_responses(
+        (400, "INVALID_RESET_TOKEN", "توکن بازیابی نامعتبر یا منقضی شده است."),
+        (422, "INVALID_REQUEST", "داده‌های ورودی نامعتبر است."),
+        (429, "RATE_LIMIT_EXCEEDED", "تعداد درخواست بیش از حد مجاز است."),
+    ),
 )
 def reset_password(
     data: ResetPasswordRequest,
@@ -266,6 +301,10 @@ def reset_password(
     "/forgot-username",
     response_model=MessageResponse,
     dependencies=[Depends(forgot_username_rate_limiter)],
+    responses=error_responses(
+        (422, "INVALID_REQUEST", "ایمیل واردشده نامعتبر است."),
+        (429, "RATE_LIMIT_EXCEEDED", "تعداد درخواست بیش از حد مجاز است."),
+    ),
 )
 def forgot_username(
     data: ForgotUsernameRequest,
@@ -273,10 +312,10 @@ def forgot_username(
     db: Session = Depends(get_db),
     email_sender: EmailSender = Depends(get_email_sender),
 ):
-    email = str(data.email).lower()
+    email = str(data.email).strip().lower()
     forgot_username_rate_limiter.check_key(f"email:{email}:/auth/forgot-username")
 
-    user = db.scalar(select(User).where(User.email == email))
+    user = db.scalar(select(User).where(func.lower(User.email) == email))
     if user is not None and user.username:
         background_tasks.add_task(
             email_sender.send_username_reminder_email, email, user.username
