@@ -172,3 +172,149 @@ def test_bug005_huge_and_non_finite_quantities_rejected_with_422(client):
     )
     assert inf_pantry.status_code == 422
     assert inf_pantry.json()["error_code"] == "INVALID_REQUEST"
+
+
+def test_idor_every_id_route_returns_404_for_other_user(client, db_session):
+    """Verifies strict cross-user 404 isolation across all 14 routes accepting an object ID."""
+    from datetime import date
+    from app.models import Notification
+
+    headers_owner, owner_id = _register(client, "idor_owner@example.com")
+    headers_attacker, _ = _register(client, "idor_attacker@example.com")
+
+    # Seed owner resources across pantry, recipes, shopping list, notifications, allergies, saved recipes, meal plans
+    pantry_res = client.post(
+        "/pantry",
+        headers=headers_owner,
+        json={"name": "تخم‌مرغ", "quantity": 6, "unit": "piece"},
+    )
+    assert pantry_res.status_code == 201
+    pantry_id = pantry_res.json()["id"]
+
+    sug_res = client.post(
+        "/suggestions",
+        headers=headers_owner,
+        json={"meal_type": "breakfast", "servings": 2},
+    )
+    assert sug_res.status_code == 200
+    recipe_id = sug_res.json()[0]["id"]
+
+    shop_res = client.post(
+        "/shopping-list",
+        headers=headers_owner,
+        json={"name": "شیر", "quantity": 1, "unit": "l"},
+    )
+    assert shop_res.status_code == 201
+    shopping_id = shop_res.json()["id"]
+
+    allergy_res = client.post(
+        "/users/me/allergies",
+        headers=headers_owner,
+        json={"ingredient_name": "بادام زمینی"},
+    )
+    assert allergy_res.status_code == 201
+    allergy_id = allergy_res.json()["id"]
+
+    saved_res = client.post(
+        "/users/me/saved-recipes",
+        headers=headers_owner,
+        json={"recipe_id": recipe_id},
+    )
+    assert saved_res.status_code == 201
+
+    notif = Notification(
+        user_id=owner_id,
+        title="هشدار انقضا",
+        message="تخم‌مرغ فردا منقضی می‌شود",
+        notification_type="expiry_1_day",
+        item_ids=[pantry_id],
+        reference_date=date.today(),
+        is_read=False,
+    )
+    db_session.add(notif)
+    db_session.commit()
+    db_session.refresh(notif)
+    notif_id = notif.id
+
+    client.put(
+        "/health/profile",
+        headers=headers_owner,
+        json={
+            "height_cm": 175.0,
+            "weight_kg": 70.0,
+            "activity_level": "moderate",
+            "goal": "maintain",
+        },
+    )
+    mp_res = client.post("/health/meal-plan", headers=headers_owner, json={"days": 2})
+    assert mp_res.status_code == 201
+    plan_id = mp_res.json()["id"]
+
+    # Every single route taking an ID MUST return 404 when accessed by attacker
+    checks = [
+        ("PATCH /pantry/{id}", client.patch(f"/pantry/{pantry_id}", headers=headers_attacker, json={"quantity": 1})),
+        ("DELETE /pantry/{id}", client.delete(f"/pantry/{pantry_id}", headers=headers_attacker)),
+        (
+            "POST /pantry/{id}/scan-expiry",
+            client.post(
+                f"/pantry/{pantry_id}/scan-expiry",
+                headers=headers_attacker,
+                files={"image": ("a.jpg", BytesIO(b"123"), "image/jpeg")},
+            ),
+        ),
+        (
+            "POST /suggestions pantry_item_ids",
+            client.post("/suggestions", headers=headers_attacker, json={"pantry_item_ids": [pantry_id]}),
+        ),
+        ("GET /recipes/{id}", client.get(f"/recipes/{recipe_id}", headers=headers_attacker)),
+        ("GET /recipes/{id}/pdf", client.get(f"/recipes/{recipe_id}/pdf", headers=headers_attacker)),
+        (
+            "POST /shopping-list/from-recipe",
+            client.post("/shopping-list/from-recipe", headers=headers_attacker, json={"recipe_id": recipe_id}),
+        ),
+        (
+            "PATCH /shopping-list/{id}",
+            client.patch(f"/shopping-list/{shopping_id}", headers=headers_attacker, json={"is_checked": True}),
+        ),
+        ("DELETE /shopping-list/{id}", client.delete(f"/shopping-list/{shopping_id}", headers=headers_attacker)),
+        ("PATCH /notifications/{id}/read", client.patch(f"/notifications/{notif_id}/read", headers=headers_attacker)),
+        ("DELETE /users/me/allergies/{id}", client.delete(f"/users/me/allergies/{allergy_id}", headers=headers_attacker)),
+        (
+            "POST /users/me/saved-recipes",
+            client.post("/users/me/saved-recipes", headers=headers_attacker, json={"recipe_id": recipe_id}),
+        ),
+        (
+            "DELETE /users/me/saved-recipes/{id}",
+            client.delete(f"/users/me/saved-recipes/{recipe_id}", headers=headers_attacker),
+        ),
+        ("GET /health/meal-plans/{id}", client.get(f"/health/meal-plans/{plan_id}", headers=headers_attacker)),
+    ]
+
+    for label, response in checks:
+        assert response.status_code == 404, f"{label} returned {response.status_code} instead of 404"
+        assert "error_code" in response.json(), f"{label} missing error_code"
+
+
+def test_password_hash_never_exposed_and_unicode_double_submit_safe(client):
+    headers, _ = _register(client, "unicode_sec@example.com")
+
+    for path in ("/auth/me", "/users/me"):
+        res = client.get(path, headers=headers)
+        assert res.status_code == 200
+        raw = res.text
+        assert "hashed_password" not in raw
+        assert "$2b$" not in raw
+
+    # Double-submit allergy with Arabic yeh & ZWNJ variation -> clean 409 ALLERGY_EXISTS, never 500
+    a1 = client.post("/users/me/allergies", headers=headers, json={"ingredient_name": "تخم‌مرغ"})
+    assert a1.status_code == 201
+    a2 = client.post("/users/me/allergies", headers=headers, json={"ingredient_name": "تخم   مرغ"})
+    assert a2.status_code == 409
+    assert a2.json()["error_code"] == "ALLERGY_EXISTS"
+
+    # Double-submit shopping item with Arabic kaf & spaces -> clean 409 SHOPPING_ITEM_EXISTS
+    s1 = client.post("/shopping-list", headers=headers, json={"name": "کلم سفید"})
+    assert s1.status_code == 201
+    s2 = client.post("/shopping-list", headers=headers, json={"name": "كلم   سفيد"})
+    assert s2.status_code == 409
+    assert s2.json()["error_code"] == "SHOPPING_ITEM_EXISTS"
