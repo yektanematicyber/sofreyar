@@ -133,6 +133,7 @@ def test_logout_revokes_only_current_token(client):
 
 def test_recovery_rate_limit_per_email_across_different_ips(client):
     app.rate_limiter.RATE_LIMIT_ENABLED = True
+    app.rate_limiter.TRUST_PROXY_HEADERS = True
     forgot_rate_limiter.requests.clear()
     forgot_username_rate_limiter.requests.clear()
     reset_rate_limiter.requests.clear()
@@ -154,6 +155,7 @@ def test_recovery_rate_limit_per_email_across_different_ips(client):
         assert blocked.status_code == 429
     finally:
         app.rate_limiter.RATE_LIMIT_ENABLED = False
+        app.rate_limiter.TRUST_PROXY_HEADERS = False
         forgot_rate_limiter.requests.clear()
         forgot_username_rate_limiter.requests.clear()
         reset_rate_limiter.requests.clear()

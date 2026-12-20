@@ -17,6 +17,11 @@ RATE_LIMIT_ENABLED = os.getenv("RATE_LIMIT_ENABLED", "true").lower() in (
     "1",
     "yes",
 )
+TRUST_PROXY_HEADERS = os.getenv("TRUST_PROXY_HEADERS", "false").lower() in (
+    "true",
+    "1",
+    "yes",
+)
 
 LUA_SLIDING_WINDOW_SCRIPT = """
 local key = KEYS[1]
@@ -103,8 +108,8 @@ class RateLimiter:
         if not RATE_LIMIT_ENABLED:
             return
 
-        # Extract client IP (handles reverse proxy X-Forwarded-For)
-        forwarded = request.headers.get("X-Forwarded-For")
+        # Only trust X-Forwarded-For when explicitly behind a trusted reverse proxy
+        forwarded = request.headers.get("X-Forwarded-For") if TRUST_PROXY_HEADERS else None
         if forwarded:
             client_ip = forwarded.split(",")[0].strip()
         elif request.client:

@@ -81,3 +81,32 @@ def test_bug002_auth_401_and_ip_rate_limit_429_include_error_code(client):
     finally:
         rate_limiter.RATE_LIMIT_ENABLED = False
         login_rate_limiter.requests.clear()
+
+
+def test_bug003_spoofed_x_forwarded_for_cannot_bypass_rate_limit(client):
+    from app import rate_limiter
+    from app.routers.auth import login_rate_limiter
+
+    rate_limiter.RATE_LIMIT_ENABLED = True
+    login_rate_limiter.requests.clear()
+    try:
+        # Attacker rotates X-Forwarded-For on every request from same socket peer
+        for i in range(5):
+            res = client.post(
+                "/auth/login",
+                headers={"X-Forwarded-For": f"203.0.113.{i + 1}"},
+                json={"email": "victim@example.com", "password": "wrong"},
+            )
+            assert res.status_code == 401
+
+        # 6th attempt with yet another spoofed X-Forwarded-For MUST still be blocked with 429
+        blocked = client.post(
+            "/auth/login",
+            headers={"X-Forwarded-For": "203.0.113.99"},
+            json={"email": "victim@example.com", "password": "wrong"},
+        )
+        assert blocked.status_code == 429
+        assert blocked.json()["error_code"] == "RATE_LIMIT_EXCEEDED"
+    finally:
+        rate_limiter.RATE_LIMIT_ENABLED = False
+        login_rate_limiter.requests.clear()
