@@ -4,9 +4,14 @@ from app.llm.fake import FakeLLMService
 from app.llm.gemini_client import (
     GeminiLLMService,
     _clean_json_text,
+    _parse_and_validate_meal_plan,
     _parse_and_validate_recipes,
 )
 from app.llm.interface import (
+    ActivityLevel,
+    Gender,
+    HealthGoal,
+    HealthProfileInput,
     LLMAuthenticationError,
     LLMInvalidRequestError,
     LLMInvalidResponse,
@@ -15,13 +20,25 @@ from app.llm.interface import (
     LLMRateLimitError,
     LLMService,
     LLMTimeout,
+    MealPlanDay,
+    MealPlanMeal,
+    MealPlanOutput,
     MealType,
     Nutrition,
     PantryItemInput,
     Recipe,
     RecipeIngredient,
+    TARGET_RECIPE_COUNT,
 )
-from app.llm.prompts import PROMPT_VERSION, SYSTEM_PROMPT, build_retry_prompt, build_user_prompt
+from app.llm.prompts import (
+    MEAL_PLAN_SYSTEM_PROMPT,
+    PROMPT_VERSION,
+    SYSTEM_PROMPT,
+    build_meal_plan_prompt,
+    build_meal_plan_retry_prompt,
+    build_retry_prompt,
+    build_user_prompt,
+)
 from app.llm.validator import (
     RULES_VERSION,
     canonicalize_ingredient,
@@ -31,8 +48,12 @@ from app.llm.validator import (
 )
 
 __all__ = [
+    "ActivityLevel",
     "FakeLLMService",
+    "Gender",
     "GeminiLLMService",
+    "HealthGoal",
+    "HealthProfileInput",
     "LLMAuthenticationError",
     "LLMConfig",
     "LLMInvalidRequestError",
@@ -42,6 +63,10 @@ __all__ = [
     "LLMRateLimitError",
     "LLMService",
     "LLMTimeout",
+    "MEAL_PLAN_SYSTEM_PROMPT",
+    "MealPlanDay",
+    "MealPlanMeal",
+    "MealPlanOutput",
     "MealType",
     "Nutrition",
     "PROMPT_VERSION",
@@ -50,8 +75,12 @@ __all__ = [
     "Recipe",
     "RecipeIngredient",
     "SYSTEM_PROMPT",
+    "TARGET_RECIPE_COUNT",
     "_clean_json_text",
+    "_parse_and_validate_meal_plan",
     "_parse_and_validate_recipes",
+    "build_meal_plan_prompt",
+    "build_meal_plan_retry_prompt",
     "build_retry_prompt",
     "build_user_prompt",
     "canonicalize_ingredient",

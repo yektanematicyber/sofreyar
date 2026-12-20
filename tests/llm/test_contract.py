@@ -12,7 +12,7 @@ from app.llm.interface import (
 )
 
 
-def test_fake_llm_service_returns_three_recipes():
+def test_fake_llm_service_returns_four_recipes():
     service = FakeLLMService()
     pantry = [
         PantryItemInput(name="تخم‌مرغ", quantity=4.0, unit="piece", expiry_date=date(2026, 11, 20)),
@@ -25,7 +25,7 @@ def test_fake_llm_service_returns_three_recipes():
     )
 
     assert isinstance(recipes, list)
-    assert len(recipes) == 3
+    assert len(recipes) == 4
 
     for recipe in recipes:
         assert isinstance(recipe, Recipe)
@@ -62,7 +62,7 @@ def test_fake_llm_service_respects_meal_types_and_detailed_steps():
             servings=2,
         )
     )
-    assert 1 <= len(breakfast_recipes) <= 3
+    assert 1 <= len(breakfast_recipes) <= 4
     for r in breakfast_recipes:
         assert len(r.steps) >= 5
         assert len(r.uses) >= 1
@@ -82,7 +82,7 @@ def test_fake_llm_service_respects_meal_types_and_detailed_steps():
             servings=2,
         )
     )
-    assert 1 <= len(snack_recipes) <= 3
+    assert 1 <= len(snack_recipes) <= 4
     for r in snack_recipes:
         assert len(r.steps) >= 5
         assert len(r.uses) >= 1
@@ -137,3 +137,35 @@ def test_factory_returns_real_when_configured(monkeypatch):
 def test_interface_exceptions():
     assert issubclass(LLMTimeout, Exception)
     assert issubclass(LLMInvalidResponse, Exception)
+
+
+def test_fake_llm_service_generate_meal_plan_respects_days_goal_and_allergies():
+    from app.llm.interface import HealthProfileInput, MealPlanOutput
+
+    service = FakeLLMService()
+    profile = HealthProfileInput(
+        gender="male",
+        birth_year=1995,
+        height_cm=178.0,
+        weight_kg=78.0,
+        activity_level="moderate",
+        goal="lose",
+    )
+    plan = asyncio.run(
+        service.generate_meal_plan(
+            profile=profile,
+            days=3,
+            goal="lose",
+            allergies=["تخم‌مرغ", "ماست"],
+        )
+    )
+    assert isinstance(plan, MealPlanOutput)
+    assert plan.goal == "lose"
+    assert len(plan.days) == 3
+    assert [d.day for d in plan.days] == [1, 2, 3]
+    for day in plan.days:
+        assert len(day.meals) == 4
+        for meal in day.meals:
+            joined = meal.title + " " + " ".join(meal.items)
+            assert "تخم" not in joined
+            assert "ماست" not in joined

@@ -1,13 +1,15 @@
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import DateTime, Integer, String
+from sqlalchemy import DateTime, Index, Integer, String, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
 from app.models.pantry_item import utc_now_naive
 
 if TYPE_CHECKING:
+    from app.models.health_profile import UserHealthProfile
+    from app.models.meal_plan import MealPlan
     from app.models.notification_preference import UserNotificationPreference
     from app.models.password_reset_token import PasswordResetToken
     from app.models.recipe import Recipe
@@ -18,6 +20,15 @@ if TYPE_CHECKING:
 
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (
+        Index("ix_users_email_lower", text("lower(email)"), unique=True),
+        Index(
+            "ix_users_username_lower",
+            text("lower(username)"),
+            unique=True,
+            postgresql_where=text("username IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True, index=True)
 
@@ -92,5 +103,18 @@ class User(Base):
         "UserNotificationPreference",
         back_populates="user",
         uselist=False,
+        cascade="all, delete-orphan",
+    )
+
+    health_profile: Mapped["UserHealthProfile | None"] = relationship(
+        "UserHealthProfile",
+        back_populates="user",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
+
+    meal_plans: Mapped[list["MealPlan"]] = relationship(
+        "MealPlan",
+        back_populates="user",
         cascade="all, delete-orphan",
     )

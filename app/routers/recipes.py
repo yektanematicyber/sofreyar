@@ -10,6 +10,7 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from app.exceptions import AppException, DatabaseException, RecipeNotFoundException
 from app.models import Recipe, User
+from app.schemas.error import error_responses
 from app.schemas.recipe import RecipeOut
 from app.services.recipe_pdf import generate_recipe_pdf
 
@@ -23,6 +24,11 @@ router = APIRouter(prefix="/recipes", tags=["Recipes"])
     response_model=RecipeOut,
     status_code=status.HTTP_200_OK,
     summary="Get saved recipe details by ID",
+    responses=error_responses(
+        (401, "UNAUTHORIZED", "احراز هویت نامعتبر است."),
+        (404, "RECIPE_NOT_FOUND", "دستور پخت مورد نظر یافت نشد."),
+        (500, "DATABASE_ERROR", "خطای داخلی پایگاه داده."),
+    ),
 )
 def get_recipe_by_id(
     recipe_id: int,
@@ -58,6 +64,11 @@ def get_recipe_by_id(
     "/{recipe_id}/pdf",
     status_code=status.HTTP_200_OK,
     summary="Download saved recipe as PDF",
+    responses=error_responses(
+        (401, "UNAUTHORIZED", "احراز هویت نامعتبر است."),
+        (404, "RECIPE_NOT_FOUND", "دستور پخت مورد نظر یافت نشد."),
+        (500, "PDF_GENERATION_FAILED", "تولید فایل PDF دستور پخت با خطا مواجه شد."),
+    ),
 )
 def download_recipe_pdf(
     recipe_id: int,

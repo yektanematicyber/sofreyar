@@ -9,6 +9,8 @@ from app.models.revoked_token import RevokedToken
 from app.models.user_allergy import UserAllergy
 from app.models.saved_recipe import SavedRecipe
 from app.models.notification_preference import UserNotificationPreference
+from app.models.health_profile import UserHealthProfile
+from app.models.meal_plan import MealPlan
 
 __all__ = [
     "User",
@@ -22,4 +24,6 @@ __all__ = [
     "UserAllergy",
     "SavedRecipe",
     "UserNotificationPreference",
+    "UserHealthProfile",
+    "MealPlan",
 ]

@@ -7,7 +7,6 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
-    JSON,
     String,
     Text,
     UniqueConstraint,
@@ -18,8 +17,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
 from app.models.pantry_item import utc_now_naive
-
-JSON_TYPE = JSON().with_variant(JSONB, "postgresql")
 
 
 class Notification(Base):
@@ -38,7 +35,7 @@ class Notification(Base):
     # expiry_2_days or expiry_1_day
     notification_type: Mapped[str] = mapped_column(String(30), nullable=False)
     # Pantry item IDs included in the grouped alert
-    item_ids: Mapped[list[int]] = mapped_column(JSON_TYPE, nullable=False, default=list)
+    item_ids: Mapped[list[int]] = mapped_column(JSONB, nullable=False, default=list)
     reference_date: Mapped[date] = mapped_column(Date, nullable=False)
     is_read: Mapped[bool] = mapped_column(
         Boolean,

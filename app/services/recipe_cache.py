@@ -9,7 +9,12 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.llm.config import get_llm_config
-from app.llm.interface import MealType, PantryItemInput, Recipe as LLMRecipe
+from app.llm.interface import (
+    MealType,
+    PantryItemInput,
+    Recipe as LLMRecipe,
+    TARGET_RECIPE_COUNT,
+)
 from app.llm.prompts import PROMPT_VERSION
 from app.llm.validator import RULES_VERSION, validate_and_normalize_recipes
 from app.models.pantry_item import PantryItem, utc_now_naive
@@ -66,6 +71,7 @@ def compute_recipe_cache_hash(
         "user_id": user_id,
         "meal_type": meal_type.strip().lower(),
         "servings": int(servings),
+        "target_count": TARGET_RECIPE_COUNT,
         "model_name": model_name.strip(),
         "prompt_version": prompt_version.strip(),
         "rules_version": rules_version.strip(),
@@ -134,7 +140,7 @@ def get_cached_recipes(
     pantry_inputs: list[PantryItemInput] | None = None,
     meal_type: MealType | None = None,
 ) -> list[Recipe] | None:
-    """Retrieves cached recipes (1 to 3) from PostgreSQL if matching, unexpired, and valid."""
+    """Retrieves cached recipes (1 to TARGET_RECIPE_COUNT) from PostgreSQL if matching, unexpired, and valid."""
     expire_hours = get_cache_expire_hours()
     cutoff_time = utc_now_naive() - timedelta(hours=expire_hours)
 
@@ -148,7 +154,7 @@ def get_cached_recipes(
         .order_by(Recipe.id.asc())
     )
     cached = list(db.scalars(stmt).all())
-    if not (1 <= len(cached) <= 3):
+    if not (1 <= len(cached) <= TARGET_RECIPE_COUNT):
         return None
 
     if pantry_inputs is not None and meal_type is not None:

@@ -30,10 +30,19 @@ class EmptyPantryException(AppException):
 class InvalidRequestException(AppException):
     def __init__(self, detail: str = "درخواست نامعتبر است.", extra: dict[str, Any] | None = None):
         super().__init__(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=detail,
             error_code="INVALID_REQUEST",
             extra=extra,
+        )
+
+
+class BadRequestException(AppException):
+    def __init__(self, detail: str = "داده‌های ورودی نامعتبر است.", error_code: str = "INVALID_REQUEST"):
+        super().__init__(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=detail,
+            error_code=error_code,
         )
 
 
@@ -171,6 +180,61 @@ class SavedRecipeNotFoundException(AppException):
             status_code=status.HTTP_404_NOT_FOUND,
             detail=detail,
             error_code="SAVED_RECIPE_NOT_FOUND",
+        )
+
+
+class EmailTakenException(AppException):
+    def __init__(self, detail: str = "این ایمیل قبلاً ثبت شده است."):
+        super().__init__(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=detail,
+            error_code="EMAIL_TAKEN",
+        )
+
+
+class UnauthorizedCredentialsException(AppException):
+    def __init__(self, detail: str = "ایمیل یا رمز عبور اشتباه است."):
+        super().__init__(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=detail,
+            error_code="INVALID_CREDENTIALS",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+class IngredientNotFoundException(AppException):
+    def __init__(self, detail: str = "ماده غذایی مورد نظر یافت نشد."):
+        super().__init__(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=detail,
+            error_code="INGREDIENT_NOT_FOUND",
+        )
+
+
+class PantryItemNotFoundException(AppException):
+    def __init__(self, detail: str = "آیتم مورد نظر در انبار یافت نشد."):
+        super().__init__(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=detail,
+            error_code="PANTRY_ITEM_NOT_FOUND",
+        )
+
+
+class HealthProfileMissingException(AppException):
+    def __init__(self, detail: str = "اطلاعات سلامت شما هنوز ثبت نشده است."):
+        super().__init__(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=detail,
+            error_code="HEALTH_PROFILE_MISSING",
+        )
+
+
+class MealPlanNotFoundException(AppException):
+    def __init__(self, detail: str = "برنامه غذایی مورد نظر یافت نشد."):
+        super().__init__(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=detail,
+            error_code="MEAL_PLAN_NOT_FOUND",
         )
 
 

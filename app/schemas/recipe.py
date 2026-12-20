@@ -8,15 +8,20 @@ MealType = Literal["breakfast", "lunch", "dinner", "snack"]
 
 class SuggestionRequest(BaseModel):
     meal_type: MealType = Field(
-        ...,
-        description="نوع وعده غذایی: breakfast, lunch, dinner, snack",
+        default="lunch",
+        description="نوع وعده غذایی: breakfast, lunch, dinner, snack (پیش‌فرض: lunch)",
         examples=["lunch"],
     )
     servings: int = Field(
         default=2,
-        gt=0,
-        description="تعداد نفرات (باید بزرگتر از صفر باشد)",
+        ge=1,
+        le=8,
+        description="تعداد نفرات (بین ۱ تا ۸ نفر، پیش‌فرض: ۲)",
         examples=[2],
+    )
+    pantry_item_ids: list[int] | None = Field(
+        default=None,
+        description="فهرست اختیاری شناسه آیتم‌های انبار کاربر برای محدود کردن پیشنهاد به مواد انتخابی",
     )
     refresh: bool = Field(
         default=False,

@@ -107,7 +107,7 @@ def test_suggestions_invalid_servings_rejected(client, db_session):
     assert res_neg.json()["error_code"] == "INVALID_REQUEST"
 
 
-def test_suggestions_success_returns_three_recipes(client, db_session):
+def test_suggestions_success_returns_four_recipes(client, db_session):
     headers, user_id = create_user_and_token(client, email="success_user@example.com")
     ing1 = seed_ingredient(db_session, name="تخم‌مرغ")
     ing2 = seed_ingredient(db_session, name="گوجه‌فرنگی")
@@ -118,7 +118,7 @@ def test_suggestions_success_returns_three_recipes(client, db_session):
     assert response.status_code == 200
     recipes = response.json()
     assert isinstance(recipes, list)
-    assert len(recipes) == 3
+    assert len(recipes) == 4
 
     for r in recipes:
         assert r["id"] > 0
@@ -150,7 +150,7 @@ def test_suggestions_user_isolation(client, db_session):
     # User A succeeds
     res_a = client.post("/suggestions", headers=headers_a, json={"meal_type": "lunch", "servings": 2})
     assert res_a.status_code == 200
-    assert len(res_a.json()) == 3
+    assert len(res_a.json()) == 4
 
 
 # ==============================================================================
@@ -313,22 +313,24 @@ def test_suggestions_rate_limiter_blocks_excess(client, db_session, monkeypatch)
     add_pantry_item(db_session, user_id, ing.id, quantity=300.0, unit="g")
 
     try:
-        # Request 1: OK
-        res1 = client.post("/suggestions", headers=headers, json={"meal_type": "snack", "servings": 1})
+        # Request 1 (real LLM call via refresh=True): OK
+        res1 = client.post("/suggestions", headers=headers, json={"meal_type": "snack", "servings": 1, "refresh": True})
         assert res1.status_code == 200
 
-        # Request 2: OK
-        res2 = client.post("/suggestions", headers=headers, json={"meal_type": "snack", "servings": 1})
+        # Request 2 (real LLM call via refresh=True): OK
+        res2 = client.post("/suggestions", headers=headers, json={"meal_type": "snack", "servings": 1, "refresh": True})
         assert res2.status_code == 200
 
-        # Request 3: Blocked (429)
-        res3 = client.post("/suggestions", headers=headers, json={"meal_type": "snack", "servings": 1})
+        # Request 3 (real LLM call via refresh=True): Blocked (429)
+        res3 = client.post("/suggestions", headers=headers, json={"meal_type": "snack", "servings": 1, "refresh": True})
         assert res3.status_code == 429
         data = res3.json()
         assert data["error_code"] == "RATE_LIMIT_EXCEEDED"
         assert "Retry-After" in res3.headers
     finally:
         rate_limiter.RATE_LIMIT_ENABLED = False
+        suggestions_rate_limiter.times = 10
+        suggestions_rate_limiter.seconds = 3600
 
 
 def test_suggestions_rate_limiter_isolated_per_user(client, db_session, monkeypatch):
@@ -346,19 +348,21 @@ def test_suggestions_rate_limiter_isolated_per_user(client, db_session, monkeypa
     add_pantry_item(db_session, user_b, ing.id, quantity=50.0, unit="g")
 
     try:
-        # User A uses quota
-        res_a1 = client.post("/suggestions", headers=headers_a, json={"meal_type": "breakfast", "servings": 1})
+        # User A uses quota (real LLM call)
+        res_a1 = client.post("/suggestions", headers=headers_a, json={"meal_type": "breakfast", "servings": 1, "refresh": True})
         assert res_a1.status_code == 200
 
-        # User A blocked
-        res_a2 = client.post("/suggestions", headers=headers_a, json={"meal_type": "breakfast", "servings": 1})
+        # User A blocked on next real LLM call
+        res_a2 = client.post("/suggestions", headers=headers_a, json={"meal_type": "breakfast", "servings": 1, "refresh": True})
         assert res_a2.status_code == 429
 
         # User B still has quota!
-        res_b1 = client.post("/suggestions", headers=headers_b, json={"meal_type": "breakfast", "servings": 1})
+        res_b1 = client.post("/suggestions", headers=headers_b, json={"meal_type": "breakfast", "servings": 1, "refresh": True})
         assert res_b1.status_code == 200
     finally:
         rate_limiter.RATE_LIMIT_ENABLED = False
+        suggestions_rate_limiter.times = 10
+        suggestions_rate_limiter.seconds = 3600
 
 
 # ==============================================================================
@@ -625,7 +629,7 @@ def test_invalid_cached_recipe_is_rejected_and_regenerated(client, db_session):
     res = client.post("/suggestions", headers=headers, json={"meal_type": "breakfast", "servings": 2})
     assert res.status_code == 200
     data = res.json()
-    assert 1 <= len(data) <= 3
+    assert 1 <= len(data) <= 4
     for r in data:
         assert "زرشک" not in r["title"]
         assert "تخم‌مرغ" in r["uses"]
@@ -777,3 +781,158 @@ def test_suggestions_refresh_and_exclude_titles_bypasses_cache_and_varies_result
     # Previous recipes remain accessible via GET /recipes/{id}
     old_get = client.get(f"/recipes/{ids1[0]}", headers=headers)
     assert old_get.status_code == 200
+
+
+# ==============================================================================
+# 8. Sprint 2 Hardening Tests (Defaults, pantry_item_ids, Rate-Limit Order, Double-Tap, Deadline)
+# ==============================================================================
+
+def test_suggestions_default_meal_type_and_servings_bounds(client, db_session):
+    headers, user_id = create_user_and_token(client, email="defaults_sug@example.com")
+    ing1 = seed_ingredient(db_session, name="تخم‌مرغ")
+    ing2 = seed_ingredient(db_session, name="گوجه‌فرنگی")
+    add_pantry_item(db_session, user_id, ing1.id, quantity=4.0, unit="piece")
+    add_pantry_item(db_session, user_id, ing2.id, quantity=4.0, unit="piece")
+
+    # Empty JSON object defaults to meal_type="lunch" and servings=2
+    res = client.post("/suggestions", headers=headers, json={})
+    assert res.status_code == 200
+    recipes = res.json()
+    assert len(recipes) == 4
+    assert all(r["servings"] == 2 for r in recipes)
+
+    # Servings > 8 rejected with 422
+    res_high = client.post("/suggestions", headers=headers, json={"meal_type": "lunch", "servings": 9})
+    assert res_high.status_code == 422
+    assert res_high.json()["error_code"] == "INVALID_REQUEST"
+
+
+def test_suggestions_pantry_item_ids_filtering_and_ownership(client, db_session):
+    headers_a, user_a = create_user_and_token(client, email="ids_a@example.com")
+    headers_b, user_b = create_user_and_token(client, email="ids_b@example.com")
+
+    egg = seed_ingredient(db_session, name="تخم‌مرغ")
+    tomato = seed_ingredient(db_session, name="گوجه‌فرنگی")
+    p_a1 = add_pantry_item(db_session, user_a, egg.id, quantity=4.0, unit="piece")
+    add_pantry_item(db_session, user_a, tomato.id, quantity=4.0, unit="piece")
+    p_b1 = add_pantry_item(db_session, user_b, egg.id, quantity=4.0, unit="piece")
+
+    # Empty selection -> 400 EMPTY_PANTRY
+    empty_res = client.post("/suggestions", headers=headers_a, json={"pantry_item_ids": []})
+    assert empty_res.status_code == 400
+    assert empty_res.json()["error_code"] == "EMPTY_PANTRY"
+
+    # Valid subset -> uses only selected pantry item
+    subset_res = client.post(
+        "/suggestions",
+        headers=headers_a,
+        json={"meal_type": "breakfast", "servings": 2, "pantry_item_ids": [p_a1.id]},
+    )
+    assert subset_res.status_code == 200
+    for r in subset_res.json():
+        assert "تخم‌مرغ" in r["uses"]
+        assert "گوجه‌فرنگی" not in r["uses"]
+
+    # Foreign pantry item ID -> 404 PANTRY_ITEM_NOT_FOUND
+    idor_res = client.post(
+        "/suggestions",
+        headers=headers_a,
+        json={"meal_type": "breakfast", "pantry_item_ids": [p_b1.id]},
+    )
+    assert idor_res.status_code == 404
+    assert idor_res.json()["error_code"] == "PANTRY_ITEM_NOT_FOUND"
+
+
+def test_suggestions_cache_hit_does_not_consume_rate_limit(client, db_session):
+    from app.rate_limiter import suggestions_rate_limiter
+
+    assert suggestions_rate_limiter.times == 10
+    assert suggestions_rate_limiter.seconds == 3600
+
+    rate_limiter.RATE_LIMIT_ENABLED = True
+    suggestions_rate_limiter.times = 1
+    suggestions_rate_limiter.seconds = 3600
+    suggestions_rate_limiter.requests.clear()
+
+    headers, user_id = create_user_and_token(client, email="cache_rl@example.com")
+    ing = seed_ingredient(db_session, name="تخم‌مرغ")
+    add_pantry_item(db_session, user_id, ing.id, quantity=4.0, unit="piece")
+
+    try:
+        # 1st call: cache miss -> calls LLM -> consumes 1/1 quota
+        res1 = client.post("/suggestions", headers=headers, json={"meal_type": "breakfast", "servings": 2})
+        assert res1.status_code == 200
+
+        # 2nd & 3rd calls: cache hits -> must NOT consume quota!
+        res2 = client.post("/suggestions", headers=headers, json={"meal_type": "breakfast", "servings": 2})
+        assert res2.status_code == 200
+        res3 = client.post("/suggestions", headers=headers, json={"meal_type": "breakfast", "servings": 2})
+        assert res3.status_code == 200
+        assert [r["id"] for r in res1.json()] == [r["id"] for r in res2.json()] == [r["id"] for r in res3.json()]
+
+        # 4th call with refresh=True -> bypasses cache -> hits rate limit 429!
+        res4 = client.post("/suggestions", headers=headers, json={"meal_type": "breakfast", "servings": 2, "refresh": True})
+        assert res4.status_code == 429
+        assert res4.json()["error_code"] == "RATE_LIMIT_EXCEEDED"
+    finally:
+        rate_limiter.RATE_LIMIT_ENABLED = False
+        suggestions_rate_limiter.times = 10
+        suggestions_rate_limiter.seconds = 3600
+
+
+@pytest.mark.anyio
+async def test_suggestions_double_tap_concurrency_calls_llm_once(client, db_session, monkeypatch):
+    import asyncio
+    import httpx
+    from app.llm.fake import FakeLLMService
+    from app.main import app
+
+    headers, user_id = create_user_and_token(client, email="double_tap@example.com")
+    egg = seed_ingredient(db_session, name="تخم‌مرغ")
+    tomato = seed_ingredient(db_session, name="گوجه‌فرنگی")
+    add_pantry_item(db_session, user_id, egg.id, quantity=6.0, unit="piece")
+    add_pantry_item(db_session, user_id, tomato.id, quantity=4.0, unit="piece")
+
+    real_fake = FakeLLMService()
+    call_count = 0
+
+    class SlowCountingLLM:
+        async def generate_recipes(self, *args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            await asyncio.sleep(0.15)
+            return await real_fake.generate_recipes(*args, **kwargs)
+
+    monkeypatch.setattr("app.routers.suggestions.get_llm_service", lambda: SlowCountingLLM())
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as async_client:
+        res1, res2 = await asyncio.gather(
+            async_client.post("/suggestions", headers=headers, json={"meal_type": "breakfast", "servings": 2}),
+            async_client.post("/suggestions", headers=headers, json={"meal_type": "breakfast", "servings": 2}),
+        )
+
+    assert res1.status_code == 200
+    assert res2.status_code == 200
+    assert call_count == 1
+    assert [r["id"] for r in res1.json()] == [r["id"] for r in res2.json()]
+
+
+def test_suggestions_overall_deadline_returns_504_llm_timeout(client, db_session, monkeypatch):
+    import asyncio
+
+    headers, user_id = create_user_and_token(client, email="deadline_sug@example.com")
+    ing = seed_ingredient(db_session, name="تخم‌مرغ")
+    add_pantry_item(db_session, user_id, ing.id, quantity=4.0, unit="piece")
+
+    class HangingLLM:
+        async def generate_recipes(self, *args, **kwargs):
+            await asyncio.sleep(2.0)
+            return []
+
+    monkeypatch.setattr("app.routers.suggestions.get_llm_service", lambda: HangingLLM())
+    monkeypatch.setenv("SUGGESTIONS_OVERALL_DEADLINE_SECONDS", "0.05")
+
+    res = client.post("/suggestions", headers=headers, json={"meal_type": "breakfast", "servings": 2})
+    assert res.status_code == 504
+    assert res.json()["error_code"] == "LLM_TIMEOUT"

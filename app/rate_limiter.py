@@ -6,13 +6,18 @@ from threading import Lock
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from fastapi import HTTPException, Request, status
+from fastapi import Request
 
 from app.exceptions import RateLimitExceededException
 
 logger = logging.getLogger("safreyar.ratelimit")
 
 RATE_LIMIT_ENABLED = os.getenv("RATE_LIMIT_ENABLED", "true").lower() in (
+    "true",
+    "1",
+    "yes",
+)
+TRUST_PROXY_HEADERS = os.getenv("TRUST_PROXY_HEADERS", "false").lower() in (
     "true",
     "1",
     "yes",
@@ -91,10 +96,9 @@ class RateLimiter:
             if len(active_timestamps) >= self.times:
                 oldest = active_timestamps[0]
                 retry_after = max(1, int(self.seconds - (now - oldest)))
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                raise RateLimitExceededException(
+                    retry_after=retry_after,
                     detail=f"Too many requests. Please try again in {retry_after} seconds.",
-                    headers={"Retry-After": str(retry_after)},
                 )
 
             active_timestamps.append(now)
@@ -104,8 +108,8 @@ class RateLimiter:
         if not RATE_LIMIT_ENABLED:
             return
 
-        # Extract client IP (handles reverse proxy / docker X-Forwarded-For)
-        forwarded = request.headers.get("X-Forwarded-For")
+        # Only trust X-Forwarded-For when explicitly behind a trusted reverse proxy
+        forwarded = request.headers.get("X-Forwarded-For") if TRUST_PROXY_HEADERS else None
         if forwarded:
             client_ip = forwarded.split(",")[0].strip()
         elif request.client:
@@ -120,10 +124,12 @@ class RateLimiter:
 class UserRateLimiter:
     """Sliding-window per-authenticated-user rate limiter.
 
-    Designed for expensive endpoints like AI recipe suggestions.
+    Designed for expensive endpoints like AI recipe suggestions and meal plans.
     Configurable via environment variables:
       - SUGGESTIONS_RATE_LIMIT_TIMES (default: 10 requests)
-      - SUGGESTIONS_RATE_LIMIT_SECONDS (default: 60 seconds)
+      - SUGGESTIONS_RATE_LIMIT_SECONDS (default: 3600 seconds / 1 hour)
+      - MEAL_PLAN_RATE_LIMIT_TIMES (default: 3 requests)
+      - MEAL_PLAN_RATE_LIMIT_SECONDS (default: 86400 seconds / 24 hours)
       - REDIS_URL (optional Redis connection for distributed multi-worker deployments)
 
     Limitations of in-memory mode:
@@ -131,9 +137,17 @@ class UserRateLimiter:
       maintains its own counter. For strict cluster-wide throttling, configure REDIS_URL.
     """
 
-    def __init__(self, times: int | None = None, seconds: int | None = None):
+    def __init__(
+        self,
+        times: int | None = None,
+        seconds: int | None = None,
+        namespace: str = "suggestions",
+        limit_detail: str | None = None,
+    ):
         self.times = times or int(os.getenv("SUGGESTIONS_RATE_LIMIT_TIMES", "10"))
-        self.seconds = seconds or int(os.getenv("SUGGESTIONS_RATE_LIMIT_SECONDS", "60"))
+        self.seconds = seconds or int(os.getenv("SUGGESTIONS_RATE_LIMIT_SECONDS", "3600"))
+        self.namespace = namespace
+        self.limit_detail = limit_detail
         self.requests: dict[str, list[float]] = defaultdict(list)
         self.lock = Lock()
         self.redis_client = None
@@ -163,7 +177,7 @@ class UserRateLimiter:
         if not RATE_LIMIT_ENABLED:
             return
 
-        key = f"rate_limit:user:{user_id}:suggestions"
+        key = f"rate_limit:user:{user_id}:{self.namespace}"
         now = time.time()
 
         if self.redis_client and self.lua_script:
@@ -177,7 +191,10 @@ class UserRateLimiter:
                 retry_after = int(res[1])
 
                 if not allowed:
-                    raise RateLimitExceededException(retry_after=retry_after)
+                    raise RateLimitExceededException(
+                        retry_after=retry_after,
+                        detail=self.limit_detail,
+                    )
                 return
             except RateLimitExceededException:
                 raise
@@ -193,11 +210,20 @@ class UserRateLimiter:
             if len(active_timestamps) >= self.times:
                 oldest = active_timestamps[0]
                 retry_after = max(1, int(self.seconds - (monotonic_now - oldest)))
-                raise RateLimitExceededException(retry_after=retry_after)
+                raise RateLimitExceededException(
+                    retry_after=retry_after,
+                    detail=self.limit_detail,
+                )
 
             active_timestamps.append(monotonic_now)
             self.requests[key] = active_timestamps
 
 
-# Default singleton instance for suggestions
-suggestions_rate_limiter = UserRateLimiter()
+# Default singleton instances
+suggestions_rate_limiter = UserRateLimiter(namespace="suggestions")
+meal_plan_rate_limiter = UserRateLimiter(
+    times=int(os.getenv("MEAL_PLAN_RATE_LIMIT_TIMES", "3")),
+    seconds=int(os.getenv("MEAL_PLAN_RATE_LIMIT_SECONDS", "86400")),
+    namespace="meal_plan",
+    limit_detail="سقف مجاز تولید برنامه غذایی روزانه شما به پایان رسیده است.",
+)
