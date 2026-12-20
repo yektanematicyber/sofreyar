@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.models import User
+from app.schemas.error import error_responses
 from app.schemas.notification import (
     NotificationListResponse,
     NotificationOut,
@@ -18,7 +19,12 @@ from app.services.notification_service import (
 router = APIRouter(prefix="/notifications", tags=["Notifications"])
 
 
-@router.get("", response_model=NotificationListResponse, status_code=status.HTTP_200_OK)
+@router.get(
+    "",
+    response_model=NotificationListResponse,
+    status_code=status.HTTP_200_OK,
+    responses=error_responses((401, "UNAUTHORIZED", "احراز هویت نامعتبر است.")),
+)
 def get_notifications(
     unread_only: bool = Query(default=False),
     db: Session = Depends(get_db),
@@ -35,6 +41,7 @@ def get_notifications(
     "/read-all",
     response_model=NotificationReadAllResponse,
     status_code=status.HTTP_200_OK,
+    responses=error_responses((401, "UNAUTHORIZED", "احراز هویت نامعتبر است.")),
 )
 def read_all_notifications(
     db: Session = Depends(get_db),
@@ -49,6 +56,10 @@ def read_all_notifications(
     "/{notification_id}/read",
     response_model=NotificationOut,
     status_code=status.HTTP_200_OK,
+    responses=error_responses(
+        (401, "UNAUTHORIZED", "احراز هویت نامعتبر است."),
+        (404, "NOTIFICATION_NOT_FOUND", "اعلان مورد نظر یافت نشد."),
+    ),
 )
 def read_notification(
     notification_id: int,

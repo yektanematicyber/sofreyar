@@ -8,6 +8,7 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from app.exceptions import AppException
 from app.models import User
+from app.schemas.error import error_responses
 from app.schemas.shopping_list import (
     DeleteCheckedResponse,
     FromRecipeRequest,
@@ -34,7 +35,12 @@ router = APIRouter(
 )
 
 
-@router.get("", response_model=list[ShoppingItemOut], status_code=status.HTTP_200_OK)
+@router.get(
+    "",
+    response_model=list[ShoppingItemOut],
+    status_code=status.HTTP_200_OK,
+    responses=error_responses((401, "UNAUTHORIZED", "احراز هویت نامعتبر است.")),
+)
 def get_shopping_list(
     include_checked: bool = Query(default=True),
     db: Session = Depends(get_db),
@@ -44,7 +50,16 @@ def get_shopping_list(
     return list_shopping_items(db, current_user.id, include_checked=include_checked)
 
 
-@router.post("", response_model=ShoppingItemOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=ShoppingItemOut,
+    status_code=status.HTTP_201_CREATED,
+    responses=error_responses(
+        (401, "UNAUTHORIZED", "احراز هویت نامعتبر است."),
+        (409, "SHOPPING_ITEM_EXISTS", "این مورد از قبل در لیست خرید وجود دارد."),
+        (422, "INVALID_REQUEST", "داده‌های ورودی نامعتبر است."),
+    ),
+)
 def add_shopping_item(
     data: ShoppingItemCreate,
     db: Session = Depends(get_db),
@@ -54,7 +69,16 @@ def add_shopping_item(
     return create_shopping_item(db, current_user.id, data)
 
 
-@router.post("/from-recipe", response_model=FromRecipeResponse, status_code=status.HTTP_200_OK)
+@router.post(
+    "/from-recipe",
+    response_model=FromRecipeResponse,
+    status_code=status.HTTP_200_OK,
+    responses=error_responses(
+        (401, "UNAUTHORIZED", "احراز هویت نامعتبر است."),
+        (404, "RECIPE_NOT_FOUND", "دستور پخت مورد نظر یافت نشد."),
+        (409, "SHOPPING_ITEM_EXISTS", "تداخل همزمانی در افزودن به لیست خرید."),
+    ),
+)
 def add_from_recipe(
     data: FromRecipeRequest,
     db: Session = Depends(get_db),
@@ -65,7 +89,13 @@ def add_from_recipe(
     return FromRecipeResponse(added=added, skipped=skipped)
 
 
-@router.get("/pdf")
+@router.get(
+    "/pdf",
+    responses=error_responses(
+        (401, "UNAUTHORIZED", "احراز هویت نامعتبر است."),
+        (500, "PDF_GENERATION_FAILED", "تولید فایل PDF لیست خرید با خطا مواجه شد."),
+    ),
+)
 def download_shopping_list_pdf(
     include_checked: bool = Query(default=True),
     db: Session = Depends(get_db),
@@ -101,7 +131,12 @@ def download_shopping_list_pdf(
     )
 
 
-@router.delete("/checked", response_model=DeleteCheckedResponse, status_code=status.HTTP_200_OK)
+@router.delete(
+    "/checked",
+    response_model=DeleteCheckedResponse,
+    status_code=status.HTTP_200_OK,
+    responses=error_responses((401, "UNAUTHORIZED", "احراز هویت نامعتبر است.")),
+)
 def clear_checked_items(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -111,7 +146,17 @@ def clear_checked_items(
     return DeleteCheckedResponse(deleted=deleted)
 
 
-@router.patch("/{item_id}", response_model=ShoppingItemOut, status_code=status.HTTP_200_OK)
+@router.patch(
+    "/{item_id}",
+    response_model=ShoppingItemOut,
+    status_code=status.HTTP_200_OK,
+    responses=error_responses(
+        (401, "UNAUTHORIZED", "احراز هویت نامعتبر است."),
+        (404, "SHOPPING_ITEM_NOT_FOUND", "آیتم مورد نظر در لیست خرید یافت نشد."),
+        (409, "SHOPPING_ITEM_EXISTS", "این مورد از قبل در لیست خرید وجود دارد."),
+        (422, "INVALID_REQUEST", "داده‌های ورودی نامعتبر است."),
+    ),
+)
 def patch_shopping_item(
     item_id: int,
     data: ShoppingItemUpdate,
@@ -122,7 +167,14 @@ def patch_shopping_item(
     return update_shopping_item(db, current_user.id, item_id, data)
 
 
-@router.delete("/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{item_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=error_responses(
+        (401, "UNAUTHORIZED", "احراز هویت نامعتبر است."),
+        (404, "SHOPPING_ITEM_NOT_FOUND", "آیتم مورد نظر در لیست خرید یافت نشد."),
+    ),
+)
 def remove_shopping_item(
     item_id: int,
     db: Session = Depends(get_db),
