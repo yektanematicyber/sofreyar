@@ -141,3 +141,34 @@ def test_bug004_concurrent_reset_password_only_allows_one_claim(client, fake_ema
 
     # Exactly ONE concurrent request may succeed (200); the other MUST fail with 400!
     assert statuses == [200, 400]
+
+
+def test_bug005_huge_and_non_finite_quantities_rejected_with_422(client):
+    headers, _ = _register(client, "bug005@example.com")
+
+    # Huge quantity exceeding Numeric(10, 2) must return 422 INVALID_REQUEST, never 500 DATABASE_ERROR
+    huge_shop = client.post(
+        "/shopping-list",
+        headers=headers,
+        json={"name": "برنج", "quantity": 1e20, "unit": "kg"},
+    )
+    assert huge_shop.status_code == 422
+    assert huge_shop.json()["error_code"] == "INVALID_REQUEST"
+
+    # Huge / absurd quantity in pantry must also return 422
+    huge_pantry = client.post(
+        "/pantry",
+        headers=headers,
+        json={"name": "برنج", "quantity": 1e20, "unit": "kg"},
+    )
+    assert huge_pantry.status_code == 422
+    assert huge_pantry.json()["error_code"] == "INVALID_REQUEST"
+
+    # String "Infinity" must be rejected with 422, never stored as float('inf')
+    inf_pantry = client.post(
+        "/pantry",
+        headers=headers,
+        json={"name": "شیر", "quantity": "Infinity", "unit": "l"},
+    )
+    assert inf_pantry.status_code == 422
+    assert inf_pantry.json()["error_code"] == "INVALID_REQUEST"

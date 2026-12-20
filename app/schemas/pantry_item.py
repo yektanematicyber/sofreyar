@@ -24,7 +24,7 @@ def validate_pantry_unit(value: str) -> str:
 class PantryItemCreate(BaseModel):
     ingredient_id: int | None = Field(default=None, gt=0)
     name: str | None = Field(default=None, min_length=1, max_length=100)
-    quantity: float = Field(gt=0)
+    quantity: float = Field(gt=0, le=1_000_000, allow_inf_nan=False)
     unit: str
     expiry_date: date | None = None
 
@@ -53,7 +53,7 @@ class PantryItemCreate(BaseModel):
 
 
 class PantryItemUpdate(BaseModel):
-    quantity: float | None = Field(default=None, gt=0)
+    quantity: float | None = Field(default=None, gt=0, le=1_000_000, allow_inf_nan=False)
     unit: str | None = None
     expiry_date: date | None = None
 

@@ -17,7 +17,13 @@ def _validate_non_empty_name(value: str) -> str:
 
 class ShoppingItemCreate(BaseModel):
     name: str = Field(..., description="نام ماده غذایی (۱ تا ۱۰۰ کاراکتر)")
-    quantity: float | None = Field(default=None, gt=0, description="مقدار (بزرگتر از صفر)")
+    quantity: float | None = Field(
+        default=None,
+        gt=0,
+        le=1_000_000,
+        allow_inf_nan=False,
+        description="مقدار (بزرگتر از صفر)",
+    )
     unit: ShoppingUnit | None = Field(default=None, description="واحد: g, kg, ml, l, piece")
 
     @field_validator("name")
@@ -34,7 +40,13 @@ class ShoppingItemCreate(BaseModel):
 
 class ShoppingItemUpdate(BaseModel):
     name: str | None = Field(default=None, description="نام جدید ماده غذایی")
-    quantity: float | None = Field(default=None, gt=0, description="مقدار جدید")
+    quantity: float | None = Field(
+        default=None,
+        gt=0,
+        le=1_000_000,
+        allow_inf_nan=False,
+        description="مقدار جدید",
+    )
     unit: ShoppingUnit | None = Field(default=None, description="واحد جدید")
     is_checked: bool | None = Field(default=None, description="وضعیت خریداری‌شدن")
 
