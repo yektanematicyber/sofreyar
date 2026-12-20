@@ -53,3 +53,31 @@ def test_bug001_scan_expiry_bounded_read_and_safe_error_codes(client, db_session
         )
     assert corrupt.status_code == 400
     assert corrupt.json().get("error_code") == "INVALID_REQUEST"
+
+
+def test_bug002_auth_401_and_ip_rate_limit_429_include_error_code(client):
+    from app import rate_limiter
+    from app.routers.auth import login_rate_limiter
+
+    # 1. Missing / invalid auth token -> 401 with error_code="UNAUTHORIZED"
+    no_auth = client.get("/users/me")
+    assert no_auth.status_code == 401
+    assert no_auth.json().get("error_code") == "UNAUTHORIZED"
+
+    bad_auth = client.get("/users/me", headers={"Authorization": "Bearer not-a-jwt"})
+    assert bad_auth.status_code == 401
+    assert bad_auth.json().get("error_code") == "UNAUTHORIZED"
+
+    # 2. IP rate limiter -> 429 with error_code="RATE_LIMIT_EXCEEDED" and Retry-After
+    rate_limiter.RATE_LIMIT_ENABLED = True
+    login_rate_limiter.requests.clear()
+    try:
+        for _ in range(5):
+            client.post("/auth/login", json={"email": "nobody@example.com", "password": "x"})
+        blocked = client.post("/auth/login", json={"email": "nobody@example.com", "password": "x"})
+        assert blocked.status_code == 429
+        assert blocked.json().get("error_code") == "RATE_LIMIT_EXCEEDED"
+        assert "Retry-After" in blocked.headers
+    finally:
+        rate_limiter.RATE_LIMIT_ENABLED = False
+        login_rate_limiter.requests.clear()

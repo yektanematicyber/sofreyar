@@ -6,7 +6,7 @@ from threading import Lock
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from fastapi import HTTPException, Request, status
+from fastapi import Request
 
 from app.exceptions import RateLimitExceededException
 
@@ -91,10 +91,9 @@ class RateLimiter:
             if len(active_timestamps) >= self.times:
                 oldest = active_timestamps[0]
                 retry_after = max(1, int(self.seconds - (now - oldest)))
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                raise RateLimitExceededException(
+                    retry_after=retry_after,
                     detail=f"Too many requests. Please try again in {retry_after} seconds.",
-                    headers={"Retry-After": str(retry_after)},
                 )
 
             active_timestamps.append(now)
