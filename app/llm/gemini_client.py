@@ -1,4 +1,3 @@
-import asyncio
 import json
 import logging
 import time
@@ -20,6 +19,7 @@ from app.llm.interface import (
     MealType,
     PantryItemInput,
     Recipe,
+    TARGET_RECIPE_COUNT,
 )
 from app.llm.prompts import SYSTEM_PROMPT, build_retry_prompt, build_user_prompt
 from app.llm.telemetry import log_llm_telemetry
@@ -42,7 +42,7 @@ def _clean_json_text(raw_text: str) -> str:
 
 
 def _parse_and_validate_recipes(raw_text: str) -> list[Recipe]:
-    """Parses JSON text and validates schema for 1 to 3 recipes."""
+    """Parses JSON text and validates schema for exactly TARGET_RECIPE_COUNT (4) recipes."""
     cleaned = _clean_json_text(raw_text)
     try:
         data = json.loads(cleaned)
@@ -59,9 +59,9 @@ def _parse_and_validate_recipes(raw_text: str) -> list[Recipe]:
     if not isinstance(data, list):
         raise ValueError(f"Expected a JSON list, got {type(data).__name__}")
 
-    if not (1 <= len(data) <= 3):
+    if len(data) != TARGET_RECIPE_COUNT:
         raise ValueError(
-            f"Expected 1 to 3 recipes, but received {len(data)} recipes."
+            f"Expected exactly {TARGET_RECIPE_COUNT} recipes, but received {len(data)} recipes."
         )
 
     recipes: list[Recipe] = []
@@ -111,7 +111,7 @@ def _select_fresh_recipes(
     primary: list[Recipe],
     secondary: list[Recipe],
     excluded_norms: set[str],
-    limit: int = 3,
+    limit: int = TARGET_RECIPE_COUNT,
 ) -> list[Recipe]:
     """Prefers non-excluded, deduplicated recipes across retry attempts before falling back."""
     chosen: list[Recipe] = []
@@ -155,9 +155,11 @@ class GeminiLLMService(LLMService):
         self._client: httpx.AsyncClient | None = client or self._create_client()
 
     def _create_client(self) -> httpx.AsyncClient:
+        # Single client-level timeout and zero transport retries (S2-05, S2-19)
         return httpx.AsyncClient(
             timeout=httpx.Timeout(self.config.llm_timeout_seconds, connect=10.0),
             limits=httpx.Limits(max_keepalive_connections=5, max_connections=10),
+            transport=httpx.AsyncHTTPTransport(retries=0),
         )
 
     def _get_client(self) -> httpx.AsyncClient:
@@ -237,69 +239,55 @@ class GeminiLLMService(LLMService):
             },
         }
 
-        response: httpx.Response | None = None
         start_time = time.monotonic()
-        for transport_attempt in range(2):
-            client = self._get_client()
-            try:
-                response = await asyncio.wait_for(
-                    client.post(
-                        url,
-                        headers=headers,
-                        json=payload,
-                    ),
-                    timeout=self.config.llm_timeout_seconds,
-                )
-                break
-            except (httpx.TimeoutException, asyncio.TimeoutError) as err:
-                latency_ms = round((time.monotonic() - start_time) * 1000, 2)
-                await self._reset_internal_client()
-                logger.warning(
-                    "Gemini request timed out | model=%s attempt=%d timeout_s=%.1f",
-                    model_id,
-                    attempt,
-                    self.config.llm_timeout_seconds,
-                )
-                log_llm_telemetry(
-                    user_id=user_id,
-                    request_id=request_id,
-                    model_name=model_id,
-                    input_tokens=0,
-                    output_tokens=0,
-                    latency_ms=latency_ms,
-                    status="timeout",
-                )
-                raise LLMTimeout(
-                    f"Gemini request timed out after {self.config.llm_timeout_seconds} seconds"
-                ) from err
-            except httpx.RequestError as err:
-                await self._reset_internal_client()
-                safe_err = _scrub_secret(str(err), self.config.gemini_api_key)
-                if transport_attempt == 0 and isinstance(err, httpx.ConnectError):
-                    logger.warning(
-                        "Gemini transient ConnectError (%s); resetting HTTP client and retrying once.",
-                        safe_err or type(err).__name__,
-                    )
-                    await asyncio.sleep(0.4)
-                    continue
-                latency_ms = round((time.monotonic() - start_time) * 1000, 2)
-                logger.error(
-                    "Gemini network connection error: %s | detail=%s",
-                    type(err).__name__,
-                    safe_err or "unavailable",
-                )
-                log_llm_telemetry(
-                    user_id=user_id,
-                    request_id=request_id,
-                    model_name=model_id,
-                    input_tokens=0,
-                    output_tokens=0,
-                    latency_ms=latency_ms,
-                    status="provider_error",
-                )
-                raise LLMProviderError("Gemini network connection failed.") from err
+        client = self._get_client()
+        try:
+            response = await client.post(
+                url,
+                headers=headers,
+                json=payload,
+            )
+        except httpx.TimeoutException as err:
+            latency_ms = round((time.monotonic() - start_time) * 1000, 2)
+            await self._reset_internal_client()
+            logger.warning(
+                "Gemini request timed out | model=%s attempt=%d timeout_s=%.1f",
+                model_id,
+                attempt,
+                self.config.llm_timeout_seconds,
+            )
+            log_llm_telemetry(
+                user_id=user_id,
+                request_id=request_id,
+                model_name=model_id,
+                input_tokens=0,
+                output_tokens=0,
+                latency_ms=latency_ms,
+                status="timeout",
+            )
+            raise LLMTimeout(
+                f"Gemini request timed out after {self.config.llm_timeout_seconds} seconds"
+            ) from err
+        except httpx.RequestError as err:
+            await self._reset_internal_client()
+            safe_err = _scrub_secret(str(err), self.config.gemini_api_key)
+            latency_ms = round((time.monotonic() - start_time) * 1000, 2)
+            logger.error(
+                "Gemini network connection error: %s | detail=%s",
+                type(err).__name__,
+                safe_err or "unavailable",
+            )
+            log_llm_telemetry(
+                user_id=user_id,
+                request_id=request_id,
+                model_name=model_id,
+                input_tokens=0,
+                output_tokens=0,
+                latency_ms=latency_ms,
+                status="provider_error",
+            )
+            raise LLMProviderError("Gemini network connection failed.") from err
 
-        assert response is not None
         latency_ms = round((time.monotonic() - start_time) * 1000, 2)
 
         # Categorize HTTP status codes safely without leaking API keys or internal provider payloads
@@ -463,7 +451,7 @@ class GeminiLLMService(LLMService):
         exclude_titles: list[str] | None = None,
         **kwargs: Any,
     ) -> list[Recipe]:
-        """Generates 1 to 3 validated Persian recipes from pantry items with one-shot retry validation."""
+        """Generates exactly 4 validated Persian recipes from pantry items with one-shot retry validation."""
         cleaned_excludes = [t.strip() for t in (exclude_titles or []) if t and t.strip()][:30]
         excluded_norms = {
             normalize_persian_text(t)
@@ -495,8 +483,7 @@ class GeminiLLMService(LLMService):
                 r.title for r in val1.valid_recipes if _is_excluded_title(r.title, excluded_norms)
             ]
             if (
-                len(val1.valid_recipes) == len(parsed_recipes)
-                and len(val1.valid_recipes) > 0
+                len(val1.valid_recipes) == TARGET_RECIPE_COUNT
                 and not repeated_titles
             ):
                 log_llm_telemetry(
@@ -511,7 +498,7 @@ class GeminiLLMService(LLMService):
                     from_cache=False,
                     is_fake=False,
                 )
-                return val1.valid_recipes[:3]
+                return val1.valid_recipes[:TARGET_RECIPE_COUNT]
 
             reasons = list(val1.rejection_reasons)
             if repeated_titles:
@@ -519,7 +506,9 @@ class GeminiLLMService(LLMService):
                     "دستورهای تکراری که باید با غذاهای کاملاً جدید جایگزین شوند: "
                     + "، ".join(repeated_titles)
                 )
-            first_error_msg = "\n".join(reasons) or "Some recipes failed semantic validation."
+            first_error_msg = "\n".join(reasons) or (
+                f"Expected exactly {TARGET_RECIPE_COUNT} valid recipes, got {len(val1.valid_recipes)}."
+            )
             logger.warning(
                 "First Gemini validation flagged issues (%d/%d valid, %d repeated); triggering one-shot retry.",
                 len(val1.valid_recipes),
@@ -548,10 +537,16 @@ class GeminiLLMService(LLMService):
                 )
             parsed_retry = _parse_and_validate_recipes(raw_retry_text)
             val2 = validate_and_normalize_recipes(parsed_retry, pantry_items, meal_type)
-            final_valid = _select_fresh_recipes(val2.valid_recipes, attempt1_valid, excluded_norms)
-            if not final_valid:
+            final_valid = _select_fresh_recipes(
+                val2.valid_recipes,
+                attempt1_valid,
+                excluded_norms,
+                limit=TARGET_RECIPE_COUNT,
+            )
+            if len(final_valid) != TARGET_RECIPE_COUNT:
                 raise ValueError(
-                    "\n".join(val2.rejection_reasons) or "No valid recipes passed backend validation after retry."
+                    "\n".join(val2.rejection_reasons)
+                    or f"Expected exactly {TARGET_RECIPE_COUNT} valid recipes after retry, got {len(final_valid)}."
                 )
 
             log_llm_telemetry(
@@ -568,21 +563,6 @@ class GeminiLLMService(LLMService):
             )
             return final_valid
         except ValueError as second_err:
-            if attempt1_valid:
-                log_llm_telemetry(
-                    user_id=user_id,
-                    request_id=request_id,
-                    model_name=self.config.gemini_model,
-                    input_tokens=total_in,
-                    output_tokens=total_out,
-                    latency_ms=total_lat,
-                    status="success",
-                    retry_required=True,
-                    from_cache=False,
-                    is_fake=False,
-                )
-                return _select_fresh_recipes(attempt1_valid, [], excluded_norms)
-
             log_llm_telemetry(
                 user_id=user_id,
                 request_id=request_id,

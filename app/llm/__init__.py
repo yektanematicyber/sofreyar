@@ -20,6 +20,7 @@ from app.llm.interface import (
     PantryItemInput,
     Recipe,
     RecipeIngredient,
+    TARGET_RECIPE_COUNT,
 )
 from app.llm.prompts import PROMPT_VERSION, SYSTEM_PROMPT, build_retry_prompt, build_user_prompt
 from app.llm.validator import (
@@ -50,6 +51,7 @@ __all__ = [
     "Recipe",
     "RecipeIngredient",
     "SYSTEM_PROMPT",
+    "TARGET_RECIPE_COUNT",
     "_clean_json_text",
     "_parse_and_validate_recipes",
     "build_retry_prompt",

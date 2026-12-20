@@ -3,6 +3,7 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, Field
 
 MealType = Literal["breakfast", "lunch", "dinner", "snack"]
+TARGET_RECIPE_COUNT = 4
 
 class PantryItemInput(BaseModel):
     name: str
@@ -48,4 +49,4 @@ class LLMService(Protocol):
     async def generate_recipes(
         self, pantry_items: list[PantryItemInput],
         meal_type: MealType, servings: int,
-    ) -> list[Recipe]: ...      # 1 to 3 validated recipes
+    ) -> list[Recipe]: ...      # Validated recipes (4 recipes in real mode)

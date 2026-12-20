@@ -12,7 +12,7 @@ from app.llm.interface import (
 )
 
 
-def test_fake_llm_service_returns_three_recipes():
+def test_fake_llm_service_returns_four_recipes():
     service = FakeLLMService()
     pantry = [
         PantryItemInput(name="تخم‌مرغ", quantity=4.0, unit="piece", expiry_date=date(2026, 11, 20)),
@@ -25,7 +25,7 @@ def test_fake_llm_service_returns_three_recipes():
     )
 
     assert isinstance(recipes, list)
-    assert len(recipes) == 3
+    assert len(recipes) == 4
 
     for recipe in recipes:
         assert isinstance(recipe, Recipe)
@@ -62,7 +62,7 @@ def test_fake_llm_service_respects_meal_types_and_detailed_steps():
             servings=2,
         )
     )
-    assert 1 <= len(breakfast_recipes) <= 3
+    assert 1 <= len(breakfast_recipes) <= 4
     for r in breakfast_recipes:
         assert len(r.steps) >= 5
         assert len(r.uses) >= 1
@@ -82,7 +82,7 @@ def test_fake_llm_service_respects_meal_types_and_detailed_steps():
             servings=2,
         )
     )
-    assert 1 <= len(snack_recipes) <= 3
+    assert 1 <= len(snack_recipes) <= 4
     for r in snack_recipes:
         assert len(r.steps) >= 5
         assert len(r.uses) >= 1

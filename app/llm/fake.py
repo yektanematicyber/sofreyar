@@ -8,6 +8,7 @@ from app.llm.interface import (
     PantryItemInput,
     Recipe,
     RecipeIngredient,
+    TARGET_RECIPE_COUNT,
 )
 from app.llm.telemetry import log_llm_telemetry
 from app.llm.validator import normalize_persian_text, validate_and_normalize_recipes
@@ -440,6 +441,28 @@ _RECIPE_CATALOG: dict[MealType, list[dict[str, Any]]] = {
             ],
             "nutrition": {"calories": 340, "protein_g": 17.0, "fiber_g": 9.0, "carbs_g": 40.0, "fat_g": 12.0},
         },
+        {
+            "title": "خورش عدس و بادمجان مجلسی ناهار",
+            "summary": "یک خورش گیاهی بسیار خوش‌طعم و جاافتاده ایرانی برای ناهار که از ترکیب عدس سبز، بادمجان سرخ‌شده و سس رب گوجه‌فرنگی معطر تهیه می‌شود. این غذا همراه با برنج یا نان تازه بسیار مقوی و سیرکننده است.",
+            "emoji": "🍆",
+            "time_minutes": 45,
+            "difficulty": "medium",
+            "ingredients": [
+                ("عدس سبز", 90.0, "g"),
+                ("بادمجان", 1.5, "piece"),
+                ("پیاز", 0.5, "piece"),
+                ("رب گوجه‌فرنگی", 15.0, "g"),
+                ("روغن مایع", 20.0, "ml"),
+            ],
+            "steps": [
+                "بادمجان‌ها را پوست کنده، نمک بزنید و ۲۰ دقیقه کنار بگذارید تا تلخی آن گرفته شود، سپس بشویید و خشک کنید.",
+                "پیاز را نگینی خرد کرده و در قابلمه با روغن و زردچوبه روی حرارت متوسط تفت دهید تا سبک و طلایی شود.",
+                "رب گوجه‌فرنگی را اضافه کرده و ۲ دقیقه تفت دهید تا رنگ بیندازد، سپس عدس شسته‌شده و دو لیوان آب جوش اضافه کنید.",
+                "بادمجان‌ها را در تابه‌ای جداگانه کمی سرخ کرده و پس از نیم‌پز شدن عدس، روی خورش بچینید.",
+                "درب قابلمه را بگذارید و ۲۰ دقیقه روی حرارت ملایم بپزید تا خورش کاملاً لعاب بیندازد و با برنج یا نان سرو کنید.",
+            ],
+            "nutrition": {"calories": 360, "protein_g": 16.0, "fiber_g": 10.0, "carbs_g": 48.0, "fat_g": 11.0},
+        },
     ],
     "dinner": [
         {
@@ -797,7 +820,7 @@ _RECIPE_CATALOG: dict[MealType, list[dict[str, Any]]] = {
 
 
 class FakeLLMService(LLMService):
-    """Deterministic fake LLM service returning 1 to 3 meal-type-accurate Persian recipes.
+    """Deterministic fake LLM service returning up to 4 meal-type-accurate Persian recipes.
 
     Uses the exact same shared backend validator (`validate_and_normalize_recipes`)
     as GeminiLLMService to guarantee pantry overlap, quantity checks,
@@ -869,7 +892,7 @@ class FakeLLMService(LLMService):
             reverse=True,
         )
 
-        selected = ranked_valid[:3]
+        selected = ranked_valid[:TARGET_RECIPE_COUNT]
         if not selected:
             log_llm_telemetry(
                 user_id=user_id,

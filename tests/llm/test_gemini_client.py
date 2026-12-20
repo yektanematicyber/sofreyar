@@ -110,6 +110,35 @@ SAMPLE_VALID_RECIPES_JSON = """[
       "carbs_g": 10.0,
       "fat_g": 11.0
     }
+  },
+  {
+    "title": "کوکو سیب‌زمینی و تخم‌مرغ ترد",
+    "summary": "شامی سریع و خانگی با سیب‌زمینی و تخم‌مرغ که بافت ترد و طعمی بسیار لذیذ دارد و با ماست عالی می‌شود.",
+    "emoji": "🥔",
+    "time_minutes": 25,
+    "difficulty": "easy",
+    "servings": 2,
+    "ingredients": [
+      {"name": "تخم‌مرغ", "amount": 3.0, "unit": "piece", "in_pantry": true},
+      {"name": "سیب‌زمینی", "amount": 2.0, "unit": "piece", "in_pantry": false},
+      {"name": "ماست", "amount": 100.0, "unit": "g", "in_pantry": true}
+    ],
+    "uses": ["تخم‌مرغ", "ماست"],
+    "missing": ["سیب‌زمینی"],
+    "steps": [
+      "سیب‌زمینی‌ها را رنده ریز کرده و آب اضافی آن را کاملاً بگیرید تا مایه کوکو وا نرود.",
+      "تخم‌مرغ‌ها را با نمک، فلفل سیاه و زردچوبه هم زده و به سیب‌زمینی اضافه کنید.",
+      "تابه‌ای نچسب را با روغن مایع روی حرارت متوسط داغ کنید.",
+      "مایه کوکو را در تابه پهن کرده و هر طرف را ۵ دقیقه سرخ کنید تا طلایی شود.",
+      "کوکوهای طلایی را همراه با ماست خنک و نان تازه سرو کنید."
+    ],
+    "nutrition": {
+      "calories": 320,
+      "protein_g": 14.0,
+      "fiber_g": 3.0,
+      "carbs_g": 30.0,
+      "fat_g": 16.0
+    }
   }
 ]"""
 
@@ -159,7 +188,7 @@ def test_clean_json_text():
 
 def test_parse_and_validate_recipes_success():
     recipes = _parse_and_validate_recipes(SAMPLE_VALID_RECIPES_JSON)
-    assert len(recipes) == 3
+    assert len(recipes) == 4
     assert recipes[0].title == "املت سبزیجات و گوجه‌فرنگی"
     assert recipes[0].time_minutes == 15
     assert recipes[0].difficulty == "easy"
@@ -167,11 +196,11 @@ def test_parse_and_validate_recipes_success():
 
 
 def test_parse_and_validate_recipes_invalid_counts():
-    with pytest.raises(ValueError, match="Expected 1 to 3 recipes, but received 0 recipes"):
+    with pytest.raises(ValueError, match="Expected exactly 4 recipes, but received 0 recipes"):
         _parse_and_validate_recipes("[]")
 
-    four_items = [
-        {
+    def _make_item(i: int) -> dict:
+        return {
             "title": f"غذا {i}",
             "summary": "توضیح کامل غذا برای تست",
             "emoji": "🍳",
@@ -184,10 +213,14 @@ def test_parse_and_validate_recipes_invalid_counts():
             "steps": ["مرحله ۱"],
             "nutrition": {"calories": 100, "protein_g": 5, "fiber_g": 1, "carbs_g": 5, "fat_g": 5},
         }
-        for i in range(4)
-    ]
-    with pytest.raises(ValueError, match="Expected 1 to 3 recipes, but received 4 recipes"):
-        _parse_and_validate_recipes(json.dumps(four_items))
+
+    three_items = [_make_item(i) for i in range(3)]
+    with pytest.raises(ValueError, match="Expected exactly 4 recipes, but received 3 recipes"):
+        _parse_and_validate_recipes(json.dumps(three_items))
+
+    five_items = [_make_item(i) for i in range(5)]
+    with pytest.raises(ValueError, match="Expected exactly 4 recipes, but received 5 recipes"):
+        _parse_and_validate_recipes(json.dumps(five_items))
 
 
 def test_build_user_prompt_prioritizes_expiry():
@@ -254,7 +287,7 @@ async def test_gemini_valid_json_success():
     ]
     recipes = await service.generate_recipes(items, "dinner", 2)
 
-    assert len(recipes) == 3
+    assert len(recipes) == 4
     assert recipes[0].title == "املت سبزیجات و گوجه‌فرنگی"
     assert mock_client.post.await_count == 1
 
@@ -288,55 +321,67 @@ async def test_gemini_malformed_json_retry_succeeds():
     ]
     recipes = await service.generate_recipes(items, "dinner", 2)
 
-    assert len(recipes) == 3
+    assert len(recipes) == 4
     assert mock_client.post.await_count == 2
 
 
-@pytest.mark.anyio
-async def test_gemini_triggers_retry_on_meal_mismatch_and_false_uses():
-    bad_breakfast = """[
-      {
-        "title": "زرشک‌پلو با مرغ",
-        "summary": "غذای کامل ناهار با برنج زعفرانی و مرغ برای وعده اصلی.",
-        "emoji": "🍗",
-        "time_minutes": 50,
-        "difficulty": "medium",
-        "servings": 2,
-        "ingredients": [
-          {"name": "سینه مرغ", "amount": 300.0, "unit": "g", "in_pantry": true},
-          {"name": "برنج", "amount": 200.0, "unit": "g", "in_pantry": true}
-        ],
-        "uses": ["سینه مرغ", "برنج"],
-        "missing": [],
-        "steps": ["مرحله ۱", "مرحله ۲", "مرحله ۳", "مرحله ۴", "مرحله ۵"],
-        "nutrition": {"calories": 550, "protein_g": 35, "fiber_g": 2, "carbs_g": 60, "fat_g": 15}
-      }
-    ]"""
-
-    valid_breakfast = """[
-      {
-        "title": "املت گوجه‌فرنگی قهوه‌خانه‌ای",
-        "summary": "صبحانه‌ای دلچسب و گرم با تخم‌مرغ تازه و گوجه‌فرنگی رنده‌شده برای شروع روز.",
+def _make_breakfast_recipe(title: str, extra_ing: str = "گوجه‌فرنگی") -> dict:
+    return {
+        "title": title,
+        "summary": "صبحانه‌ای دلچسب و گرم با تخم‌مرغ تازه و ادویه معطر برای شروع روز.",
         "emoji": "🍳",
         "time_minutes": 15,
         "difficulty": "easy",
         "servings": 2,
         "ingredients": [
-          {"name": "تخم‌مرغ", "amount": 3.0, "unit": "piece", "in_pantry": false},
-          {"name": "گوجه‌فرنگی", "amount": 2.0, "unit": "piece", "in_pantry": false}
+            {"name": "تخم‌مرغ", "amount": 2.0, "unit": "piece", "in_pantry": False},
+            {"name": extra_ing, "amount": 2.0, "unit": "piece", "in_pantry": False},
         ],
         "uses": [],
-        "missing": ["تخم‌مرغ", "گوجه‌فرنگی"],
+        "missing": ["تخم‌مرغ", extra_ing],
         "steps": [
-          "گوجه‌ها را بشویید و به صورت رنده‌شده آماده کنید.",
-          "گوجه‌ها را ۵ دقیقه در تابه بدون روغن تفت دهید تا آبشان بخار شود.",
-          "روغن و ادویه اضافه کرده و ۳ دقیقه دیگر تفت دهید.",
-          "تخم‌مرغ‌ها را روی سس بشکنید و به آرامی مخلوط کنید.",
-          "با نان تازه بلافاصله سرو نمایید."
+            "مواد اولیه را بشویید و به صورت مناسب خرد و آماده کنید.",
+            "تابه را روی حرارت متوسط گرم کرده و مواد را ۵ دقیقه تفت دهید.",
+            "روغن، نمک و ادویه اضافه کرده و ۳ دقیقه دیگر هم بزنید.",
+            "تخم‌مرغ‌ها را روی مواد بشکنید و با حرارت ملایم بپزید.",
+            "با نان تازه و سبزیجات بلافاصله سرو نمایید.",
         ],
-        "nutrition": {"calories": 230, "protein_g": 14, "fiber_g": 2, "carbs_g": 7, "fat_g": 15}
-      }
-    ]"""
+        "nutrition": {"calories": 230, "protein_g": 14, "fiber_g": 2, "carbs_g": 7, "fat_g": 15},
+    }
+
+
+@pytest.mark.anyio
+async def test_gemini_triggers_retry_on_meal_mismatch_and_false_uses():
+    bad_breakfast = json.dumps(
+        [
+            {
+                "title": "زرشک‌پلو با مرغ",
+                "summary": "غذای کامل ناهار با برنج زعفرانی و مرغ برای وعده اصلی.",
+                "emoji": "🍗",
+                "time_minutes": 50,
+                "difficulty": "medium",
+                "servings": 2,
+                "ingredients": [
+                    {"name": "سینه مرغ", "amount": 300.0, "unit": "g", "in_pantry": True},
+                    {"name": "برنج", "amount": 200.0, "unit": "g", "in_pantry": True},
+                ],
+                "uses": ["سینه مرغ", "برنج"],
+                "missing": [],
+                "steps": ["مرحله ۱", "مرحله ۲", "مرحله ۳", "مرحله ۴", "مرحله ۵"],
+                "nutrition": {"calories": 550, "protein_g": 35, "fiber_g": 2, "carbs_g": 60, "fat_g": 15},
+            }
+        ]
+        * 4
+    )
+
+    valid_breakfast = json.dumps(
+        [
+            _make_breakfast_recipe("املت گوجه‌فرنگی قهوه‌خانه‌ای", "گوجه‌فرنگی"),
+            _make_breakfast_recipe("نیمرو و پنیر معطر صبحانه", "پنیر"),
+            _make_breakfast_recipe("نرگسی اسفناج و تخم‌مرغ", "اسفناج"),
+            _make_breakfast_recipe("خاگینه تخم‌مرغ و گردو", "گردو"),
+        ]
+    )
 
     mock_client = AsyncMock(spec=httpx.AsyncClient)
     mock_client.post.side_effect = [
@@ -351,60 +396,43 @@ async def test_gemini_triggers_retry_on_meal_mismatch_and_false_uses():
     recipes = await service.generate_recipes(items, "breakfast", 2)
 
     assert mock_client.post.await_count == 2
-    assert len(recipes) == 1
+    assert len(recipes) == 4
     assert recipes[0].title == "املت گوجه‌فرنگی قهوه‌خانه‌ای"
     assert recipes[0].uses == ["تخم‌مرغ"]
     assert recipes[0].missing == ["گوجه‌فرنگی"]
 
 
 @pytest.mark.anyio
-async def test_gemini_returns_fewer_than_three_when_partial_valid():
-    mixed_response = """[
-      {
-        "title": "املت گوجه‌فرنگی قهوه‌خانه‌ای",
-        "summary": "صبحانه‌ای گرم و سرشار از پروتئین با تخم‌مرغ تازه و گوجه‌فرنگی پخته.",
-        "emoji": "🍳",
-        "time_minutes": 15,
-        "difficulty": "easy",
-        "servings": 2,
-        "ingredients": [
-          {"name": "تخم‌مرغ", "amount": 2.0, "unit": "piece", "in_pantry": true},
-          {"name": "گوجه‌فرنگی", "amount": 2.0, "unit": "piece", "in_pantry": false}
-        ],
-        "uses": ["تخم‌مرغ"],
-        "missing": ["گوجه‌فرنگی"],
-        "steps": [
-          "گوجه‌ها را نگینی ریز خرد کرده و آماده کنید.",
-          "در تابه ۵ دقیقه با حرارت متوسط تفت دهید.",
-          "روغن و نمک را اضافه کرده و هم بزنید.",
-          "تخم‌مرغ‌ها را بشکنید و با حرارت ملایم بپزید.",
-          "گرم همراه نان تازه سرو کنید."
-        ],
-        "nutrition": {"calories": 230, "protein_g": 14, "fiber_g": 2, "carbs_g": 7, "fat_g": 15}
-      },
-      {
-        "title": "عدسی ساده بدون تخم‌مرغ",
-        "summary": "صبحانه گرم با عدس و سیب‌زمینی که بسیار مقوی است.",
-        "emoji": "🍲",
-        "time_minutes": 35,
-        "difficulty": "easy",
-        "servings": 2,
-        "ingredients": [
-          {"name": "عدس", "amount": 100.0, "unit": "g", "in_pantry": false},
-          {"name": "پیاز", "amount": 1.0, "unit": "piece", "in_pantry": false}
-        ],
-        "uses": [],
-        "missing": ["عدس", "پیاز"],
-        "steps": [
-          "عدس را بشویید و بپزید.",
-          "پیاز را سرخ کنید.",
-          "با عدس مخلوط کنید.",
-          "چند دقیقه جا بیفتد.",
-          "سرو کنید."
-        ],
-        "nutrition": {"calories": 280, "protein_g": 15, "fiber_g": 8, "carbs_g": 40, "fat_g": 6}
-      }
-    ]"""
+async def test_gemini_raises_invalid_response_when_fewer_than_four_valid():
+    mixed_response = json.dumps(
+        [
+            _make_breakfast_recipe("املت گوجه‌فرنگی قهوه‌خانه‌ای", "گوجه‌فرنگی"),
+            {
+                "title": "عدسی ساده بدون تخم‌مرغ",
+                "summary": "صبحانه گرم با عدس و سیب‌زمینی که بسیار مقوی است.",
+                "emoji": "🍲",
+                "time_minutes": 35,
+                "difficulty": "easy",
+                "servings": 2,
+                "ingredients": [
+                    {"name": "عدس", "amount": 100.0, "unit": "g", "in_pantry": False},
+                    {"name": "پیاز", "amount": 1.0, "unit": "piece", "in_pantry": False},
+                ],
+                "uses": [],
+                "missing": ["عدس", "پیاز"],
+                "steps": [
+                    "عدس را بشویید و در آب گرم بخیسانید و بپزید.",
+                    "پیاز را نگینی خرد کرده و سرخ کنید.",
+                    "پیازداغ را با عدس مخلوط کنید و ادویه بزنید.",
+                    "روی حرارت ملایم اجازه دهید کاملاً جا بیفتد.",
+                    "گرم همراه با نان تازه و آبلیمو سرو کنید.",
+                ],
+                "nutrition": {"calories": 280, "protein_g": 15, "fiber_g": 8, "carbs_g": 40, "fat_g": 6},
+            },
+            _make_breakfast_recipe("نیمرو ساده خانگی", "کره"),
+            _make_breakfast_recipe("تست تخم‌مرغ و پنیر", "پنیر"),
+        ]
+    )
 
     mock_client = AsyncMock(spec=httpx.AsyncClient)
     mock_client.post.side_effect = [
@@ -416,10 +444,9 @@ async def test_gemini_returns_fewer_than_three_when_partial_valid():
     service = GeminiLLMService(config=config, client=mock_client)
 
     items = [PantryItemInput(name="تخم‌مرغ", quantity=4.0, unit="piece")]
-    recipes = await service.generate_recipes(items, "breakfast", 2)
-
-    assert len(recipes) == 1
-    assert recipes[0].title == "املت گوجه‌فرنگی قهوه‌خانه‌ای"
+    with pytest.raises(LLMInvalidResponse, match="invalid response after retry"):
+        await service.generate_recipes(items, "breakfast", 2)
+    assert mock_client.post.await_count == 2
 
 
 @pytest.mark.anyio
@@ -645,12 +672,9 @@ async def test_gemini_telemetry_logging_and_free_vs_paid_tier_pricing(monkeypatc
 
 
 @pytest.mark.anyio
-async def test_gemini_transient_connect_error_retries_once_and_recovers():
+async def test_gemini_connect_error_has_no_hidden_transport_retry():
     mock_client = AsyncMock(spec=httpx.AsyncClient)
-    mock_client.post.side_effect = [
-        httpx.ConnectError("Transient socket reset"),
-        make_mock_gemini_response(SAMPLE_VALID_RECIPES_JSON),
-    ]
+    mock_client.post.side_effect = httpx.ConnectError("Transient socket reset")
 
     service = GeminiLLMService(config=LLMConfig(gemini_api_key="test-key"), client=mock_client)
     items = [
@@ -658,9 +682,9 @@ async def test_gemini_transient_connect_error_retries_once_and_recovers():
         PantryItemInput(name="سبزی کوکو", quantity=300.0, unit="g"),
         PantryItemInput(name="ماست", quantity=500.0, unit="g"),
     ]
-    recipes = await service.generate_recipes(items, "dinner", 2)
-    assert len(recipes) == 3
-    assert mock_client.post.await_count == 2
+    with pytest.raises(LLMProviderError, match="network connection failed"):
+        await service.generate_recipes(items, "dinner", 2)
+    assert mock_client.post.await_count == 1
 
 
 @pytest.mark.anyio
@@ -685,54 +709,22 @@ async def test_gemini_403_location_block_maps_to_provider_error():
 
 @pytest.mark.anyio
 async def test_gemini_exclude_titles_triggers_retry_when_repeated_and_prefers_fresh():
-    repeated_resp = """[
-      {
-        "title": "املت گوجه‌فرنگی قهوه‌خانه‌ای",
-        "summary": "صبحانه گرم با تخم‌مرغ تازه و گوجه‌فرنگی پخته.",
-        "emoji": "🍳",
-        "time_minutes": 15,
-        "difficulty": "easy",
-        "servings": 2,
-        "ingredients": [
-          {"name": "تخم‌مرغ", "amount": 2.0, "unit": "piece", "in_pantry": true},
-          {"name": "گوجه‌فرنگی", "amount": 2.0, "unit": "piece", "in_pantry": false}
-        ],
-        "uses": ["تخم‌مرغ"],
-        "missing": ["گوجه‌فرنگی"],
-        "steps": [
-          "گوجه‌ها را نگینی ریز خرد کنید.",
-          "در تابه ۵ دقیقه روی حرارت متوسط تفت دهید.",
-          "روغن و نمک و فلفل اضافه کنید.",
-          "تخم‌مرغ‌ها را بشکنید و با حرارت ملایم بپزید.",
-          "با نان تازه سرو کنید."
-        ],
-        "nutrition": {"calories": 230, "protein_g": 14, "fiber_g": 2, "carbs_g": 7, "fat_g": 15}
-      }
-    ]"""
-    fresh_resp = """[
-      {
-        "title": "نرگسی اسفناج و تخم‌مرغ",
-        "summary": "صبحانه سنتی مقوی با اسفناج و تخم‌مرغ تازه.",
-        "emoji": "🥬",
-        "time_minutes": 20,
-        "difficulty": "easy",
-        "servings": 2,
-        "ingredients": [
-          {"name": "تخم‌مرغ", "amount": 2.0, "unit": "piece", "in_pantry": true},
-          {"name": "اسفناج", "amount": 150.0, "unit": "g", "in_pantry": false}
-        ],
-        "uses": ["تخم‌مرغ"],
-        "missing": ["اسفناج"],
-        "steps": [
-          "اسفناج را بشویید و خرد کنید.",
-          "در تابه روی حرارت ملایم ۴ دقیقه تفت دهید.",
-          "کمی روغن و زردچوبه اضافه کنید.",
-          "تخم‌مرغ‌ها را بشکنید و ۳ دقیقه بپزید.",
-          "گرم همراه نان تازه سرو کنید."
-        ],
-        "nutrition": {"calories": 240, "protein_g": 15, "fiber_g": 3.5, "carbs_g": 8, "fat_g": 16}
-      }
-    ]"""
+    repeated_resp = json.dumps(
+        [
+            _make_breakfast_recipe("املت گوجه‌فرنگی قهوه‌خانه‌ای", "گوجه‌فرنگی"),
+            _make_breakfast_recipe("نیمرو و پنیر صبحانه", "پنیر"),
+            _make_breakfast_recipe("خاگینه تخم‌مرغ و گردو", "گردو"),
+            _make_breakfast_recipe("تست تخم‌مرغ و سبزی", "نان"),
+        ]
+    )
+    fresh_resp = json.dumps(
+        [
+            _make_breakfast_recipe("نرگسی اسفناج و تخم‌مرغ", "اسفناج"),
+            _make_breakfast_recipe("املت قارچ و تخم‌مرغ", "قارچ"),
+            _make_breakfast_recipe("املت فلفل دلمه‌ای و تخم‌مرغ", "فلفل دلمه‌ای"),
+            _make_breakfast_recipe("کرپ تخم‌مرغ و شیر صبحانه", "شیر"),
+        ]
+    )
 
     mock_client = AsyncMock(spec=httpx.AsyncClient)
     mock_client.post.side_effect = [
@@ -749,7 +741,8 @@ async def test_gemini_exclude_titles_triggers_retry_when_repeated_and_prefers_fr
     )
 
     assert mock_client.post.await_count == 2
-    assert len(recipes) == 1
+    assert len(recipes) == 4
     assert recipes[0].title == "نرگسی اسفناج و تخم‌مرغ"
+    assert "املت گوجه‌فرنگی قهوه‌خانه‌ای" not in [r.title for r in recipes]
     first_prompt = mock_client.post.call_args_list[0].kwargs["json"]["contents"][0]["parts"][0]["text"]
     assert "املت گوجه‌فرنگی قهوه‌خانه‌ای" in first_prompt
