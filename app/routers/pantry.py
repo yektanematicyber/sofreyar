@@ -1,49 +1,117 @@
+import logging
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
 from app.dependencies import get_current_user
+from app.exceptions import (
+    IngredientNotFoundException,
+    InvalidRequestException,
+    PantryItemNotFoundException,
+)
+from app.llm.validator import normalize_persian_text
 from app.models import Ingredient, PantryItem, User
+from app.schemas.error import error_responses
 from app.schemas.pantry_item import (
     PantryItemCreate,
     PantryItemOut,
     PantryItemUpdate,
 )
-
-from fastapi import UploadFile, File
-
 from app.services.expiry_ocr import extract_expiry_date
-import logging
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/pantry", tags=["Pantry"])
 
 
-@router.post("", response_model=PantryItemOut, status_code=status.HTTP_201_CREATED)
+def _resolve_or_create_ingredient_by_name(
+    db: Session,
+    name: str,
+    default_unit: str,
+) -> Ingredient:
+    normalized = normalize_persian_text(name)
+    if not normalized:
+        raise InvalidRequestException("نام ماده غذایی معتبر نیست.")
+
+    existing = db.scalar(
+        select(Ingredient).where(
+            or_(
+                Ingredient.normalized_name == normalized,
+                Ingredient.name == name,
+            )
+        )
+    )
+    if existing is not None:
+        return existing
+
+    ingredient = Ingredient(name=name, default_unit=default_unit)
+    db.add(ingredient)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        existing = db.scalar(
+            select(Ingredient).where(
+                or_(
+                    Ingredient.normalized_name == normalized,
+                    Ingredient.name == name,
+                )
+            )
+        )
+        if existing is None:
+            raise
+        return existing
+    return ingredient
+
+
+@router.post(
+    "",
+    response_model=PantryItemOut,
+    status_code=status.HTTP_201_CREATED,
+    responses=error_responses(
+        (401, "UNAUTHORIZED", "احراز هویت نامعتبر یا منقضی شده است."),
+        (404, "INGREDIENT_NOT_FOUND", "ماده غذایی مورد نظر یافت نشد."),
+        (422, "INVALID_REQUEST", "داده‌های ورودی یا واحد نامعتبر است."),
+    ),
+)
 def add_item(
     data: PantryItemCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    ingredient = db.get(Ingredient, data.ingredient_id)
-    if ingredient is None:
-        raise HTTPException(status_code=404, detail="Ingredient not found")
+    if data.ingredient_id is not None:
+        ingredient = db.get(Ingredient, data.ingredient_id)
+        if ingredient is None:
+            raise IngredientNotFoundException()
+    else:
+        assert data.name is not None
+        ingredient = _resolve_or_create_ingredient_by_name(db, data.name, data.unit)
 
     item = PantryItem(
         user_id=current_user.id,
-        **data.model_dump(),
+        ingredient_id=ingredient.id,
+        quantity=data.quantity,
+        unit=data.unit,
+        expiry_date=data.expiry_date,
     )
     db.add(item)
     db.commit()
     db.refresh(item)
+    _ = item.ingredient
     return item
 
 
-@router.get("", response_model=list[PantryItemOut])
+@router.get(
+    "",
+    response_model=list[PantryItemOut],
+    responses=error_responses(
+        (401, "UNAUTHORIZED", "احراز هویت نامعتبر یا منقضی شده است."),
+    ),
+)
 def list_items(
     sort: Literal["id", "expiry"] = Query(
         default="id",
@@ -84,11 +152,19 @@ def get_user_item(
     )
     item = db.scalar(stmt)
     if item is None:
-        raise HTTPException(status_code=404, detail="Pantry item not found")
+        raise PantryItemNotFoundException()
     return item
 
 
-@router.patch("/{item_id}", response_model=PantryItemOut)
+@router.patch(
+    "/{item_id}",
+    response_model=PantryItemOut,
+    responses=error_responses(
+        (401, "UNAUTHORIZED", "احراز هویت نامعتبر یا منقضی شده است."),
+        (404, "PANTRY_ITEM_NOT_FOUND", "آیتم مورد نظر در انبار یافت نشد."),
+        (422, "INVALID_REQUEST", "داده‌های ورودی یا واحد نامعتبر است."),
+    ),
+)
 def update_item(
     item_id: int,
     data: PantryItemUpdate,
@@ -105,7 +181,14 @@ def update_item(
     return item
 
 
-@router.delete("/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{item_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=error_responses(
+        (401, "UNAUTHORIZED", "احراز هویت نامعتبر یا منقضی شده است."),
+        (404, "PANTRY_ITEM_NOT_FOUND", "آیتم مورد نظر در انبار یافت نشد."),
+    ),
+)
 def delete_item(
     item_id: int,
     db: Session = Depends(get_db),
@@ -116,8 +199,15 @@ def delete_item(
     db.commit()
 
 
-
-@router.post("/{item_id}/scan-expiry")
+@router.post(
+    "/{item_id}/scan-expiry",
+    responses=error_responses(
+        (400, "INVALID_REQUEST", "فایل تصویر نامعتبر یا خالی است."),
+        (401, "UNAUTHORIZED", "احراز هویت نامعتبر یا منقضی شده است."),
+        (404, "PANTRY_ITEM_NOT_FOUND", "آیتم مورد نظر در انبار یافت نشد."),
+        (413, "PAYLOAD_TOO_LARGE", "حجم تصویر بیش از ۵ مگابایت است."),
+    ),
+)
 def scan_expiry_date(
     item_id: int,
     image: UploadFile = File(...),
@@ -158,14 +248,8 @@ def scan_expiry_date(
 
     try:
         result = extract_expiry_date(image_bytes)
-
     except Exception:
-        import traceback
-
-        print("\n========== OCR ERROR ==========")
-        traceback.print_exc()
-        ("================================\n")
-
+        logger.exception("OCR extraction failed for pantry item_id=%d", item_id)
         raise
 
     return {
