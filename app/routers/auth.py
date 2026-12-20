@@ -262,7 +262,9 @@ def reset_password(
     reset_rate_limiter.check_key(f"token:{token_hash[:16]}:/auth/reset-password")
 
     reset_record = db.scalar(
-        select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash)
+        select(PasswordResetToken)
+        .where(PasswordResetToken.token_hash == token_hash)
+        .with_for_update()
     )
     now = utc_now_naive()
 

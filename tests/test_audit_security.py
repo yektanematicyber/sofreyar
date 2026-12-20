@@ -110,3 +110,34 @@ def test_bug003_spoofed_x_forwarded_for_cannot_bypass_rate_limit(client):
     finally:
         rate_limiter.RATE_LIMIT_ENABLED = False
         login_rate_limiter.requests.clear()
+
+
+def test_bug004_concurrent_reset_password_only_allows_one_claim(client, fake_email_sender):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    _register(client, "bug004@example.com")
+    forgot = client.post("/auth/forgot-password", json={"email": "bug004@example.com"})
+    assert forgot.status_code == 200
+    raw_token = fake_email_sender.sent_messages[-1]["token"]
+
+    barrier = threading.Barrier(2)
+
+    def _attempt_reset(new_pw: str) -> int:
+        local_client = TestClient(app)
+        barrier.wait()
+        resp = local_client.post(
+            "/auth/reset-password",
+            json={"token": raw_token, "new_password": new_pw},
+        )
+        return resp.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(_attempt_reset, "ConcurrentPassOne123")
+        f2 = pool.submit(_attempt_reset, "ConcurrentPassTwo123")
+        statuses = sorted([f1.result(), f2.result()])
+
+    # Exactly ONE concurrent request may succeed (200); the other MUST fail with 400!
+    assert statuses == [200, 400]
