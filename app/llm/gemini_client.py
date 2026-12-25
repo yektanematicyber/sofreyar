@@ -216,11 +216,12 @@ class GeminiLLMService(LLMService):
         self._client: httpx.AsyncClient | None = client or self._create_client()
 
     def _create_client(self) -> httpx.AsyncClient:
-        # Single client-level timeout and zero transport retries (S2-05, S2-19)
+        # Single client-level timeout and zero transport retries (httpx default retries=0)
+        # without overriding transport so trust_env=True honors system/VPN proxies (S2-05, S2-19)
         return httpx.AsyncClient(
             timeout=httpx.Timeout(self.config.llm_timeout_seconds, connect=10.0),
             limits=httpx.Limits(max_keepalive_connections=5, max_connections=10),
-            transport=httpx.AsyncHTTPTransport(retries=0),
+            trust_env=True,
         )
 
     def _get_client(self) -> httpx.AsyncClient:
@@ -391,10 +392,12 @@ class GeminiLLMService(LLMService):
                 status="provider_error",
             )
             lower_msg = g_msg.lower()
+            content_type = (response.headers.get("content-type") or "").lower()
             if response.status_code == 403 and (
                 "location is not supported" in lower_msg
                 or "user location" in lower_msg
                 or "not available in your country" in lower_msg
+                or (not g_msg and "text/html" in content_type)
             ):
                 raise LLMProviderError(
                     "Gemini API blocked the current IP/location (check VPN connection)."

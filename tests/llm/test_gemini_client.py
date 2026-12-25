@@ -857,3 +857,37 @@ async def test_gemini_generate_meal_plan_valid_and_retry_on_allergy_violation():
     assert mock_client.post.await_count == 2
     assert len(plan.days) == 1
     assert plan.days[0].meals[0].title == "عدسی گرم با نان"
+
+
+@pytest.mark.anyio
+async def test_gemini_internal_client_trusts_env_for_system_proxy(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:2808")
+    service = GeminiLLMService(config=LLMConfig(gemini_api_key="test-key"))
+    client = service._get_client()
+    try:
+        assert client._trust_env is True
+        assert any(pattern.pattern == "https://" for pattern in client._mounts)
+    finally:
+        await service.close()
+
+
+@pytest.mark.anyio
+async def test_gemini_403_html_block_maps_to_provider_error():
+    mock_client = AsyncMock(spec=httpx.AsyncClient)
+    mock_client.post.return_value = httpx.Response(
+        status_code=403,
+        headers={"content-type": "text/html; charset=UTF-8"},
+        text="<!DOCTYPE html><title>Error 403 (Forbidden)!!1</title>",
+        request=httpx.Request(
+            "POST",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        ),
+    )
+
+    service = GeminiLLMService(config=LLMConfig(gemini_api_key="test-key"), client=mock_client)
+    with pytest.raises(LLMProviderError, match="VPN"):
+        await service.generate_recipes(
+            [PantryItemInput(name="نان", quantity=1.0, unit="piece")],
+            "breakfast",
+            1,
+        )
